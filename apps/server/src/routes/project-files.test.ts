@@ -6,6 +6,8 @@ import { schema } from "@brownie/db";
 import {
   type CreatedProject,
   type DeletedFile,
+  type DeletedFiles,
+  type FileVersions,
   type FolderListing,
   needsRepair,
   type OpenFile,
@@ -455,6 +457,202 @@ describe.each<[string, string, () => string]>([
     expect(t.drive.changedBy(`${folder}/or-deletes.txt`)).toBe(kimId);
   });
 
+  describe("a file's versions", () => {
+    /** `name` with "one" by or and "two" by kim; the ids of both. */
+    const twice = async (name: string) => {
+      await upload(name, "one");
+      await upload(name, "two", "?replace=1", kim);
+      const { versions } = (await api("GET", `/versions/${name}`)).json<FileVersions>();
+      expect(versions).toHaveLength(2);
+      return { versions, first: versions[1]?.id as number, second: versions[0]?.id as number };
+    };
+    const restore = (path: string, version: number, c = cookie) =>
+      api("POST", "/versions/restore", {
+        cookie: c,
+        type: "application/json",
+        body: JSON.stringify({ path, version }),
+      });
+
+    test("list who made each, open, and download", async () => {
+      const { versions, first } = await twice("v.txt");
+      const refs = await t.sql<{ ref: string; handle: string }[]>`
+        select ref, handle from principals where handle in ('or', 'kim')`;
+      const refOf = (handle: string) => refs.find((r) => r.handle === handle)?.ref;
+      expect(versions.map((v) => v.by)).toEqual([{ ref: refOf("kim") }, { ref: refOf("or") }]);
+
+      const opened = await api("GET", `/versions/v.txt?version=${first}`);
+      expect(opened.json<OpenFile>().view).toMatchObject({ kind: "text", content: "one" });
+      const raw = await api("GET", `/versions/v.txt?version=${first}&as=raw&download=1`);
+      expect(raw.body).toBe("one");
+      expect(String(raw.headers["content-disposition"])).toMatch(/^attachment.*v\.txt/);
+    });
+
+    test("a restore is made as the signed-in person, and its answer is what undoes it", async () => {
+      const { first, second } = await twice("back.txt");
+      await upload("back.txt", "three", "?replace=1");
+      const res = await restore("back.txt", first, kim);
+      expect(res.statusCode).toBe(200);
+      expect(t.drive.changedBy(`${folder}/back.txt`)).toBe(kimId);
+      expect((await t.drive.read(`${folder}/back.txt`))?.body.toString()).toBe("one");
+      const { before } = res.json<{ before: number }>();
+      expect(before).toBeGreaterThan(second);
+      expect((await restore("back.txt", before)).statusCode).toBe(200);
+      expect((await t.drive.read(`${folder}/back.txt`))?.body.toString()).toBe("three");
+    });
+
+    test("an id that isn't in the list is 404, and one that is no id is 400", async () => {
+      await twice("v404.txt");
+      const answers = [
+        await api("GET", "/versions/v404.txt?version=1"),
+        await api("GET", "/versions/v404.txt?version=1&as=raw"),
+        await restore("v404.txt", 1),
+      ];
+      for (const res of answers) {
+        expect(res.statusCode).toBe(404);
+        expect(res.json().error).toEqual({
+          code: "version_not_found",
+          message: "That version isn't kept any more.",
+        });
+      }
+      for (const id of ["x", "", "1.5", "2026-01-01T00:00:00Z"])
+        expect((await api("GET", `/versions/v404.txt?version=${id}`)).statusCode, id).toBe(400);
+    });
+  });
+
+  describe("its deleted files", () => {
+    const deleted = async (query = "") => {
+      const res = await api("GET", `/deleted${query}`);
+      expect(res.statusCode).toBe(200);
+      return res.json<DeletedFiles>();
+    };
+
+    test("list who deleted each, and leave the list with an undo", async () => {
+      await upload("list-me.txt", "x");
+      const { undo } = (
+        await api("DELETE", "/files/list-me.txt", { cookie: kim })
+      ).json<DeletedFile>();
+      const [row] = (await deleted()).entries;
+      const [{ ref } = {}] = await t.sql<{ ref: string }[]>`
+        select ref from principals where handle = 'kim'`;
+      expect(row).toMatchObject({ path: "list-me.txt", kind: "file", files: 1, by: { ref } });
+
+      const body = JSON.stringify({ path: "list-me.txt", at: undo?.at });
+      await api("POST", "/undo", { type: "application/json", body });
+      expect((await deleted()).entries.map((e) => e.path)).not.toContain("list-me.txt");
+    });
+
+    test("`before` gives those from before that change, and one that is no id is 400", async () => {
+      await upload("first.txt", "x");
+      await api("DELETE", "/files/first.txt");
+      const mark = ((await t.drive.lastChangeId(folder)) as number) + 1;
+      await upload("second.txt", "x");
+      await api("DELETE", "/files/second.txt");
+      const paths = (await deleted(`?before=${mark}`)).entries.map((e) => e.path);
+      expect(paths[0]).toBe("first.txt");
+      expect(paths).not.toContain("second.txt");
+      for (const id of ["x", "", "-1", "1.5", "2026-01-01T00:00:00Z"])
+        expect((await api("GET", `/deleted?before=${id}`)).statusCode, id).toBe(400);
+    });
+  });
+
+  describe("restoring what was deleted", () => {
+    const restore = (body: object, c = cookie) =>
+      api("POST", "/deleted/restore", {
+        cookie: c,
+        type: "application/json",
+        body: JSON.stringify(body),
+      });
+
+    test("brings back a file or a folder, as the signed-in person", async () => {
+      for (const path of ["back/a.txt", "back/b.txt"])
+        await t.drive.write(`${folder}/${path}`, Buffer.from(path));
+      await api("DELETE", "/files/back/a.txt");
+      const { entries } = (await api("GET", "/deleted")).json<DeletedFiles>();
+      const row = entries.find((e) => e.path === "back/a.txt");
+      await api("DELETE", "/files/back");
+      const gone = (await api("GET", "/deleted")).json<DeletedFiles>().entries;
+      const { path, kind, id } = gone.find((e) => e.path === "back") ?? {};
+      const one = await restore(row as object, kim);
+      expect(one.statusCode).toBe(200);
+      expect(one.json()).toEqual({ path: "back/a.txt", renamed: false, files: 1, failed: 0 });
+      expect(t.drive.changedBy(`${folder}/back/a.txt`)).toBe(kimId);
+      const rest = await restore({ path, kind, id });
+      expect(rest.json()).toEqual({ path: "back", renamed: false, files: 2, failed: 0 });
+      expect((await t.drive.read(`${folder}/back/b.txt`))?.body.toString()).toBe("back/b.txt");
+      const again = await restore({ path, kind, id });
+      expect(again.statusCode).toBe(404);
+      expect(again.json().error).toEqual({
+        code: "nothing_deleted",
+        message: "It was already restored, or it isn't kept any more.",
+      });
+    });
+
+    test("a path that leads out, no kind, or no id is 400", async () => {
+      for (const path of ["", "../a.txt", "back/../../a.txt", "/a.txt", "back//a.txt"])
+        for (const kind of ["file", "folder"])
+          expect((await restore({ path, kind, id: 1 })).statusCode, path).toBe(400);
+      for (const kind of ["file", "folder"])
+        expect((await restore({ path: "a.txt", kind })).statusCode).toBe(400);
+      for (const kind of [undefined, "link"])
+        expect((await restore({ path: "a.txt", kind, id: 1 })).statusCode).toBe(400);
+    });
+
+    test("the folder Brownie keeps in it (.brownie) is as one that was never deleted", async () => {
+      const never = await restore({ path: "never", kind: "folder", id: 1 });
+      expect(never.statusCode).toBe(404);
+      for (const path of [".brownie", ".brownie/x"])
+        for (const kind of ["file", "folder"])
+          expect((await restore({ path, kind, id: 1 })).json(), path).toEqual(never.json());
+    });
+  });
+
+  test("a path that isn't its own gets one answer from each history route", async () => {
+    const other = projectFolder("own-paths");
+    await t.drive.setAnchor(other, "on");
+    await t.drive.link(`${folder}/elsewhere`, other);
+    const post = (tail: string, body: object) =>
+      api("POST", tail, { type: "application/json", body: JSON.stringify(body) });
+    /** What each route answers for the path; the ids are those of the file at `abs`. */
+    const ask = async (path: string, abs: string) => {
+      const version = (await t.drive.versions(abs))?.at(-1)?.id ?? 1;
+      const id = (await t.drive.changes(folder, { recursive: true, op: "delete" })).changes
+        .concat((await t.drive.changes(other, { recursive: true, op: "delete" })).changes)
+        .find((c) => c.path === abs)?.id;
+      const answers = await Promise.all([
+        api("GET", `/versions/${path}`),
+        api("GET", `/versions/${path}?version=${version}`),
+        api("GET", `/versions/${path}?version=${version}&as=raw`),
+        post("/versions/restore", { path, version }),
+        post("/deleted/restore", { path, kind: "file", id: id ?? 1 }),
+        post("/deleted/restore", { path, kind: "folder", id: Number.MAX_SAFE_INTEGER }),
+      ]);
+      return answers.map((res) => [res.statusCode, res.json()]);
+    };
+    for (const [asked, at, file, statuses] of [
+      [".brownie", `${folder}/.brownie`, "", [404, 404, 404, 422, 404, 404]],
+      [".codex-home", `${folder}/.codex-home`, "/auth.json", [403, 403, 403, 403, 404, 404]],
+      ["elsewhere", other, "", [403, 403, 403, 403, 404, 404]],
+    ] as const) {
+      const name = (n: string) => (file ? `-${n}${file}` : `/${n}`);
+      for (const n of ["there", "gone"])
+        for (const body of ["one", "two"])
+          await t.drive.write(`${at}${name(n)}`, Buffer.from(body));
+      await t.drive.remove(`${at}${name("gone")}`);
+      const [never, ...others] = await Promise.all(
+        ["never", "there", "gone"].map((n) => ask(`${asked}${name(n)}`, `${at}${name(n)}`)),
+      );
+      expect(
+        never?.map(([status]) => status),
+        asked,
+      ).toEqual(statuses);
+      for (const other of others) expect(other, asked).toEqual(never);
+    }
+    await t.drive.unlink(`${folder}/elsewhere`);
+    await t.drive.remove(`${folder}/.brownie/there`);
+    await t.drive.removeFolder(`${folder}/.codex-home-there`);
+    await t.drive.removeFolder(other);
+  });
+
   describe("the folder Brownie keeps in it (.brownie)", () => {
     const json = (path: string) => ({ type: "application/json", body: JSON.stringify({ path }) });
 
@@ -477,6 +675,27 @@ describe.each<[string, string, () => string]>([
         }
       },
     );
+
+    test("it has no versions, as a missing path, and none is restored", async () => {
+      const missing = await api("GET", "/versions/no-such-thing");
+      expect(missing.statusCode).toBe(404);
+      for (const p of [".brownie", ".brownie/x"]) {
+        for (const tail of ["", "?version=1", "?version=1&as=raw"]) {
+          const res = await api("GET", `/versions/${p}${tail}`);
+          expect(res.statusCode, p).toBe(404);
+          expect(res.json(), p).toEqual(missing.json());
+        }
+        const res = await api("POST", "/versions/restore", {
+          type: "application/json",
+          body: JSON.stringify({ path: p, version: 1 }),
+        });
+        expect(res.statusCode, p).toBe(422);
+        expect(res.json().error).toMatchObject({
+          code: "name_refused",
+          message: DRIVE_NAME_REFUSED,
+        });
+      }
+    });
 
     test("its name takes no save, upload or new folder", async () => {
       for (const p of [".brownie", ".brownie/x"]) {
@@ -532,6 +751,11 @@ const ROUTES = (id: string) =>
     ["DELETE", `/api/projects/${id}/files/a.md`],
     ["POST", `/api/projects/${id}/folders`],
     ["POST", `/api/projects/${id}/undo`],
+    ["GET", `/api/projects/${id}/versions/a.md`],
+    ["GET", `/api/projects/${id}/versions/a.md?version=1`],
+    ["POST", `/api/projects/${id}/versions/restore`],
+    ["GET", `/api/projects/${id}/deleted`],
+    ["POST", `/api/projects/${id}/deleted/restore`],
   ] as const;
 
 test.each([...ROUTES("everyone"), ["GET", "/api/projects/last-changes"] as const])(
@@ -555,7 +779,9 @@ test("a project that doesn't exist is 404 on every route, and the drive isn't as
           url,
           headers: { cookie, ...(method === "PUT" ? { "content-type": "text/plain" } : {}) },
           ...(method === "PUT" ? { payload: "x" } : {}),
-          ...(method === "POST" ? { payload: { path: "a.md", at } } : {}),
+          ...(method === "POST"
+            ? { payload: { path: "a.md", at, version: 1, kind: "file", id: 1 } }
+            : {}),
         });
         expect(res.statusCode, `${method} ${url}`).toBe(404);
         expect(res.json().error).toEqual({
@@ -593,12 +819,30 @@ const CHANGES: [string, (id: string) => ReturnType<typeof call>][] = [
         body: JSON.stringify({ path: "gone.md", at: new Date().toISOString() }),
       }),
   ],
+  [
+    "a restore of a version",
+    (id) =>
+      call("POST", id, "/versions/restore", {
+        type: "application/json",
+        body: '{"path":"a.md","version":1}',
+      }),
+  ],
+  [
+    "a restore of a deleted file",
+    (id) =>
+      call("POST", id, "/deleted/restore", {
+        type: "application/json",
+        body: '{"path":"gone.md","kind":"file","id":1}',
+      }),
+  ],
 ];
 const READS: [string, string][] = [
   ["the list", "/files?as=list"],
   ["opening a file", "/files/a.md"],
   ["a file's bytes", "/files/a.md?as=raw"],
   ["a download", "/files/a.md?as=raw&download=1"],
+  ["a file's versions", "/versions/a.md"],
+  ["the deleted files", "/deleted"],
 ];
 
 /** A new project with `a.md` in it. */
@@ -651,9 +895,21 @@ describe("an archived project", () => {
   test.each(READS)("still answers %s", async (_, tail) => {
     expect((await call("GET", id, tail)).statusCode).toBe(200);
   });
+
+  test("still opens and downloads a version", async () => {
+    const [version] = (await call("GET", id, "/versions/a.md")).json<FileVersions>().versions;
+    for (const as of ["file", "raw"]) {
+      const res = await call("GET", id, `/versions/a.md?version=${version?.id}&as=${as}`);
+      expect(res.statusCode).toBe(200);
+    }
+  });
 });
 
 describe("a project whose delete has started", () => {
+  const VERSION: typeof READS = [
+    ["opening a version", "/versions/a.md?version=1"],
+    ["a version's bytes", "/versions/a.md?version=1&as=raw"],
+  ];
   let id: string;
   beforeAll(async () => {
     id = await projectWithFile("Halfway");
@@ -663,7 +919,10 @@ describe("a project whose delete has started", () => {
 
   test.each([
     ...CHANGES,
-    ...READS.map(([what, tail]): (typeof CHANGES)[number] => [what, (p) => call("GET", p, tail)]),
+    ...[...READS, ...VERSION].map(([what, tail]): (typeof CHANGES)[number] => [
+      what,
+      (p) => call("GET", p, tail),
+    ]),
   ])("refuses %s", async (_, ask) => {
     const res = await ask(id);
     expect(res.statusCode).toBe(409);
@@ -746,6 +1005,76 @@ test("a change is counted before its project is read", async () => {
   } finally {
     release();
     folder.mockRestore();
+  }
+});
+
+test.each<[string, (id: string) => Promise<[string, object]>]>([
+  [
+    "a version",
+    async (id) => {
+      const { versions } = (await call("GET", id, "/versions/a.md")).json<FileVersions>();
+      return ["/versions/restore", { path: "a.md", version: versions[1]?.id }];
+    },
+  ],
+  [
+    "a deleted folder",
+    async (id) => {
+      const [project] = await t.sql<{ folder: string }[]>`
+        select folder from projects where id = ${id}`;
+      for (const n of [1, 2, 3, 4, 5, 6])
+        await t.drive.write(`${projectFolder(project?.folder as string)}/d/${n}`, Buffer.from("x"));
+      expect((await call("DELETE", id, "/files/d")).statusCode).toBe(200);
+      const [row] = (await call("GET", id, "/deleted")).json<DeletedFiles>().entries;
+      return ["/deleted/restore", { path: "d", kind: "folder", id: row?.id }];
+    },
+  ],
+])("a restore of %s is waited for", async (what, prepare) => {
+  const id = await projectWithFile(`Restoring ${what}`);
+  await call("PUT", id, "/files/a.md?replace=1", {
+    cookie: kim,
+    type: "application/octet-stream",
+    body: "b",
+  });
+  const [tail, body] = await prepare(id);
+  const release = t.drive.hold("restore");
+  const res = call("POST", id, tail, {
+    type: "application/json",
+    body: JSON.stringify(body),
+  }).then((r) => r.statusCode);
+  try {
+    await vi.waitFor(() => expect(t.drive.waiting("restore")).toBe(1));
+    const state = watchQuiet(id);
+    await wait(20);
+    expect(state.quiet).toBe(false);
+    release();
+    expect(await res).toBe(200);
+    await vi.waitFor(() => expect(state.quiet).toBe(true));
+  } finally {
+    release();
+  }
+});
+
+test("a folder's restore of which one file ends with the drive's 500 is waited for a minute longer", async () => {
+  const id = await makeProject(t, cookie, "Unclear folder");
+  for (const n of [1, 2]) await t.drive.write(`/shared/unclear-folder/d/${n}`, Buffer.from("x"));
+  await call("DELETE", id, "/files/d");
+  const [row] = (await call("GET", id, "/deleted")).json<DeletedFiles>().entries;
+  const restore = vi
+    .spyOn(t.drive, "restore")
+    .mockRejectedValueOnce(new DriveError(500, "internal", "no"));
+  try {
+    const body = JSON.stringify({ path: "d", kind: "folder", id: row?.id });
+    const res = await call("POST", id, "/deleted/restore", { type: "application/json", body });
+    expect(res.statusCode).toBe(502);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const state = watchQuiet(id);
+    await vi.advanceTimersByTimeAsync(55_000);
+    expect(state.quiet).toBe(false);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(state.quiet).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    restore.mockRestore();
   }
 });
 

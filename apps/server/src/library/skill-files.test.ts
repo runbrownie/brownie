@@ -216,6 +216,7 @@ describe("the walk's cost bounds", () => {
     canWrite: false,
     linkTarget: null,
     executable: false,
+    hash: null,
   });
   const names = (n: number, kind: DriveEntry["kind"]) =>
     Array.from({ length: n }, (_, i) => entry(`e${String(i).padStart(6, "0")}`, kind));

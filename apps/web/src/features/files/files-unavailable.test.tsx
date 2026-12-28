@@ -158,6 +158,7 @@ test("in a narrow header, the menu offers no Upload or New folder", async () => 
   expect(screen.getAllByRole("menuitem").map((el) => el.textContent)).toEqual([
     "Edit details…",
     "Copy folder path",
+    "Deleted files…",
     "Archive project",
   ]);
 });

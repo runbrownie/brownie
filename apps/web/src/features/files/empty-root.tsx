@@ -1,16 +1,21 @@
 import { Button } from "@/components/ui/button";
 import { useChanges } from "@/features/files/changes";
 import { PROJECT_ARCHIVED } from "@/features/files/generated-note";
+import { DELETED_FROM_EMPTY, useOpenDeleted } from "@/features/files/history-view";
 import { useFileRoot } from "@/features/files/root";
 import { useCoarsePointer } from "@/features/files/use-coarse-pointer";
 
 const heading = "font-heading text-base leading-5 font-semibold tracking-[-0.01em]";
 
+const TOUCH = "max-md:h-10 pointer-coarse:h-10";
+
 /** An empty project or Everyone, centred in the listing pane: how files get there and the one way in. In an archived
  *  project, that it is archived. */
 export function EmptyRoot({ folder, everyone = false }: { folder: string; everyone?: boolean }) {
   const changes = useChanges();
-  const archived = useFileRoot().readOnly === "archived";
+  const root = useFileRoot();
+  const openDeleted = useOpenDeleted();
+  const archived = root.readOnly === "archived";
   const coarse = useCoarsePointer();
   const add = coarse ? "Upload files" : "Drop files here";
   return (
@@ -31,9 +36,22 @@ export function EmptyRoot({ folder, everyone = false }: { folder: string; everyo
         )}
       </p>
       {changes && !archived && (
-        <Button variant="outline" size="sm" onClick={changes.actions.pick}>
-          Upload files
-        </Button>
+        <div className="flex flex-wrap justify-center gap-2">
+          <Button variant="outline" size="sm" className={TOUCH} onClick={changes.actions.pick}>
+            Upload files
+          </Button>
+          {root.history && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className={TOUCH}
+              data-deleted-files
+              onClick={() => openDeleted("", DELETED_FROM_EMPTY)}
+            >
+              Deleted files…
+            </Button>
+          )}
+        </div>
       )}
     </div>
   );

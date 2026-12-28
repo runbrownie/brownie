@@ -13,6 +13,7 @@ import { RestartConfirmHost } from "@/features/agents/restart-confirm";
 import { enqueueStatusFrame, installStatusFrameFlush } from "@/features/agents/status-frames";
 import { onChatChanged } from "@/features/chat/use-chat";
 import { agentConfigQueryOptions } from "@/features/config/api";
+import { readAgain } from "@/features/files/history-api";
 import { useInboxNotifier } from "@/features/inbox/notifications";
 import { AddToHomeDrawer } from "@/features/install/add-to-home-drawer";
 import { bindPushDevices, startPushWatch } from "@/features/notifications/push-state";
@@ -174,7 +175,7 @@ function AppLayout() {
         // The list, an open page and its files, which may be reachable again, refetch (only mounted ones fetch).
         if (m.type === "projects_changed") {
           void qc.invalidateQueries({ queryKey: projectsKey });
-          for (const id of m.ids) void qc.invalidateQueries({ queryKey: projectFilesKey(id) });
+          for (const id of m.ids) void readAgain(qc, projectFilesKey(id)).looked;
         }
         // I5: the Skills views refetch once per 250 ms window (only mounted ones fetch).
         if (m.type === "library_changed") onLibraryChanged(qc, m);
@@ -270,7 +271,7 @@ function AppLayout() {
         }
         // Only mounted queries refetch; the rest are marked stale.
         // Chats refresh their newest page themselves (the union), never wholesale.
-        void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "chat" });
+        void readAgain(qc, [], (q) => q.queryKey[0] !== "chat").looked;
       },
     });
     conn.current = connection;

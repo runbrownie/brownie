@@ -37,3 +37,24 @@ export function useNarrow(ref: RefObject<HTMLElement | null>, below: number): bo
   }, [ref, below]);
   return narrow;
 }
+
+/** Whether the element is lower than `below` rem. Only for an element whose height its content doesn't set. */
+export function useShort(ref: RefObject<HTMLElement | null>, below: number): boolean {
+  const [short, setShort] = useState(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const tell = (px: number) =>
+      setShort(
+        px / (Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16) < below,
+      );
+    tell(el.clientHeight);
+    const observer = new ResizeObserver((entries) => {
+      const last = entries.at(-1);
+      if (last) tell(last.contentRect.height);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [ref, below]);
+  return short;
+}

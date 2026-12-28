@@ -231,6 +231,7 @@ jobs:
           apps/server/src/runtime/docker/archive-saves.int.test.ts
           apps/server/src/runtime/docker/docker.int.test.ts
           apps/server/src/runtime/docker/drive-boundary.int.test.ts
+          apps/server/src/runtime/docker/file-history.int.test.ts
           apps/server/src/runtime/docker/project-names.int.test.ts
         env:
           BROWNIE_DOCKER_TESTS: "1"

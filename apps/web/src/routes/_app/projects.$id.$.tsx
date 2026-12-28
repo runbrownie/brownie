@@ -4,8 +4,13 @@ import { loadProject } from "@/features/projects/project-loader";
 import { ProjectPage } from "@/features/projects/project-page";
 
 export const Route = createFileRoute("/_app/projects/$id/$")({
-  // `?details=agents` opens the details panel on the project's agents, once.
-  validateSearch: z.object({ details: z.literal("agents").optional().catch(undefined) }),
+  // `?details=agents` opens the details panel on the project's agents, once. `?view=versions` shows the open file's
+  // earlier versions, `version` one of them; `?view=deleted` is the deleted files'.
+  validateSearch: z.object({
+    details: z.literal("agents").optional().catch(undefined),
+    view: z.enum(["versions", "deleted"]).optional().catch(undefined),
+    version: z.number().int().optional().catch(undefined),
+  }),
   loader: ({ context, params, preload }) =>
     loadProject(context.queryClient, params.id, params._splat ?? "", preload),
   component: ProjectRoute,

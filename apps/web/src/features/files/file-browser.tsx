@@ -5,24 +5,30 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
+import { useLocation } from "@tanstack/react-router";
 import {
   type ComponentProps,
   createContext,
   type ReactNode,
   type Ref,
+  type RefObject,
   use,
+  useCallback,
   useContext,
   useEffect,
   useRef,
   useState,
 } from "react";
 import type { Diag } from "@/components/code-editor/code-editor-setup";
+import { inToaster } from "@/components/ui/toaster";
 import { visibleControls } from "@/components/untrusted-text";
 import { folderQuery, openFileQuery } from "@/features/files/api";
 import { BrokenLink } from "@/features/files/broken-link";
 import { ChangesProvider, useChanges } from "@/features/files/changes";
+import { DeletedFiles, DeletedRowsKept, FailedRestores } from "@/features/files/deleted-files";
 import { DropZone } from "@/features/files/drop-zone";
 import { EditableTextFile, type TextView } from "@/features/files/editable-text-file";
+import { FailureLine } from "@/features/files/failure-line";
 import { FileTree } from "@/features/files/file-tree";
 import {
   CHECK_AGAIN_MS,
@@ -33,6 +39,12 @@ import {
 } from "@/features/files/files-unavailable";
 import { FolderListing } from "@/features/files/folder-listing";
 import { EveryoneNote } from "@/features/files/generated-note";
+import {
+  DELETED_FROM_EMPTY,
+  DELETED_FROM_MENU,
+  DeletedFromContext,
+  useHistoryView,
+} from "@/features/files/history-view";
 import { NewFolderRow } from "@/features/files/new-folder-row";
 import { OpenFile } from "@/features/files/open-file";
 import {
@@ -54,6 +66,7 @@ import { type EditableRoot, useFileRoot } from "@/features/files/root";
 import { useDrill } from "@/features/files/use-drill";
 import { useDrillFocus } from "@/features/files/use-drill-focus";
 import { useFileDraft } from "@/features/files/use-file-draft";
+import { type FailedRestore, VersionsPane } from "@/features/files/versions-pane";
 
 /** The latest text a path showed: while a draft is held, the disk's later answers don't unmount its editor. */
 type Shown = { path: string; file: Opened; view: TextView };
@@ -79,7 +92,7 @@ const holdsText = (held: Held) => held === "edits" || held === "offered";
 
 /** The editable pane tells the browser what it holds: a gone root doesn't replace that, and files that can't be shown
  *  don't replace edits or an Undo on offer. */
-const HeldDraftContext = createContext<(held: Held) => void>(() => {});
+const HeldDraftContext = createContext<(path: string, held: Held) => void>(() => {});
 
 /** What the root's folder shows while it holds nothing: set by the page, read by the folder pane. */
 const EmptyRootContext = createContext<ReactNode>(null);
@@ -135,7 +148,11 @@ export function FileBrowser({
   const body = useRef<HTMLDivElement>(null);
   const drill = useDrill(body);
   useDrillFocus(body, path, drill);
-  const [held, setHeld] = useState<Held>("nothing");
+  // With the path it is about: on the render where the path changes, this is still the last editor's.
+  const [report, setReport] = useState<{ path: string; held: Held }>({ path, held: "nothing" });
+  const setHeld = useCallback((path: string, held: Held) => setReport({ path, held }), []);
+  const held = report.held;
+  const editing = held === "edits" && report.path === path;
   // The tree skeleton is for the first load only: after that the tree stays mounted, keeping its expanded folders.
   const [treeSeen, setTreeSeen] = useState(false);
   if (!treeSeen && !file.isPending) setTreeSeen(true);
@@ -145,86 +162,213 @@ export function FileBrowser({
     : file.isError && gone?.when(file.error) === true && held === "nothing";
   const blocked = unavailable !== undefined && !keepsText;
   const folder = file.data?.view.kind === "folder" ? path : parentOf(path);
+  const { view, go } = useHistoryView();
+  const asked = root.history !== undefined && view === "versions";
+  const hasVersions =
+    file.data !== undefined &&
+    !file.isError &&
+    file.data.view.kind !== "folder" &&
+    file.data.readOnly === undefined;
+  const versions = asked && !shut && hasVersions && !editing;
+  // Unsaved text stays in its editor: the address forgets the versions, so a save doesn't open them.
+  useEffect(() => {
+    if (asked && editing) go(path, {}, true);
+  }, [asked, editing, go, path]);
+  const restored = useVersionsFocus(body, path, versions);
+  // Kept through a block, and until the versions of this file are left.
+  const here = JSON.stringify([root.key, path]);
+  const [failure, setFailure] = useState<{ here: string; failed: FailedRestore }>();
+  const keepsFailure = asked && !isGone && failure?.here === here;
+  if (failure && !keepsFailure) setFailure(undefined);
+  const failed = keepsFailure ? failure.failed : undefined;
+  // Unsaved text was asked about on the way here: see the editor's leave guard.
+  const deleted = root.history !== undefined && view === "deleted" && !shut;
+  const naming = useNameFocus(body, path, view === "deleted");
+  const deletedFrom = useDeletedFocus(path, deleted, naming);
+  const left = (
+    <>
+      <ChangesLeft folder={folder} />
+      <FailedRestores />
+      {failed && <FailureLine>{failed.line}</FailureLine>}
+    </>
+  );
   return (
     <ChangesProvider folder={folder} openPath={path} canAdd={!unavailable}>
-      <EmptyRootContext value={emptyRoot}>
-        {/* As the Inbox: the page is one screen tall, so the tree and the pane each scroll inside it and the header stays put. */}
-        <div className="flex h-svh min-h-0 flex-col">
-          {header(isGone || root.pinned ? null : <RefreshButton />)}
-          <div ref={area} className="flex min-h-0 flex-1 px-4 md:px-6">
-            <div
-              ref={body}
-              className="@container flex min-h-0 min-w-0 flex-1 flex-col gap-3 pt-6 pb-[calc(1rem+var(--safe-bottom))]"
-            >
-              {isGone && gone?.hideLead ? null : lead}
-              {isGone ? (
-                gone?.render
-              ) : closed !== undefined && !keepsText ? (
-                <>
-                  <ChangesLeft folder={folder} />
-                  {closed}
-                </>
-              ) : blocked ? (
-                <FilesUnavailable
-                  error={unavailable}
-                  replaces={body}
-                  onRetry={() => file.refetch()}
-                >
-                  <ChangesLeft folder={folder} />
-                </FilesUnavailable>
-              ) : (
-                <div className="flex min-h-0 flex-1 gap-4">
-                  {!drill &&
-                    !shut &&
-                    (!treeSeen ? (
-                      <TreeSkeleton />
-                    ) : (
-                      <TreeColumn
-                        openPath={path}
-                        leadsWithRoot={overview !== undefined}
-                        footer={treeFooter}
-                      />
-                    ))}
-                  <HeldDraftContext value={setHeld}>
-                    {root.save ? (
-                      <EditablePane
-                        root={root as EditableRoot}
-                        path={path}
-                        file={file}
-                        drill={drill}
-                        overview={overview}
-                        footer={treeFooter}
-                        gone={gone}
-                        shut={shut}
-                      />
-                    ) : (
-                      <ViewerPane
-                        path={path}
-                        file={file}
-                        drill={drill}
-                        overview={overview}
-                        footer={treeFooter}
-                        gone={gone}
-                        forceSource={forceSource}
-                      />
-                    )}
-                  </HeldDraftContext>
-                </div>
-              )}
-              <FilesBack
-                blocked={blocked}
-                back={!blocked && !isGone && !shut && !file.isPending}
-                answered={serverAnswered(file)}
-                path={path}
-                body={body}
-              />
+      <DeletedFromContext value={deletedFrom}>
+        <EmptyRootContext value={emptyRoot}>
+          {/* As the Inbox: the page is one screen tall, so the tree and the pane each scroll inside it and the header stays put. */}
+          <div className="flex h-svh min-h-0 flex-col">
+            {header(isGone || root.pinned ? null : <RefreshButton />)}
+            <div ref={area} className="flex min-h-0 flex-1 px-4 md:px-6">
+              <div
+                ref={body}
+                className="@container flex min-h-0 min-w-0 flex-1 flex-col gap-3 pt-6 pb-[calc(1rem+var(--safe-bottom))]"
+              >
+                {isGone && gone?.hideLead ? null : lead}
+                {isGone ? (
+                  gone?.render
+                ) : closed !== undefined && !keepsText ? (
+                  <>
+                    {left}
+                    {closed}
+                  </>
+                ) : blocked ? (
+                  <FilesUnavailable
+                    error={unavailable}
+                    replaces={body}
+                    onRetry={() => file.refetch()}
+                  >
+                    {left}
+                  </FilesUnavailable>
+                ) : (
+                  <div className="flex min-h-0 flex-1 gap-4">
+                    {!drill &&
+                      !shut &&
+                      (!treeSeen ? (
+                        <TreeSkeleton />
+                      ) : (
+                        <TreeColumn
+                          openPath={path}
+                          leadsWithRoot={overview !== undefined}
+                          footer={treeFooter}
+                        />
+                      ))}
+                    <HeldDraftContext value={setHeld}>
+                      {deleted && root.history ? (
+                        <DeletedFiles path={path} history={root.history} />
+                      ) : versions && root.history && file.data ? (
+                        <VersionsPane
+                          key={path}
+                          path={path}
+                          file={file.data}
+                          drill={drill}
+                          history={root.history}
+                          failed={failed}
+                          onFailed={(f) => setFailure(f && { here, failed: f })}
+                          onRestored={restored}
+                        />
+                      ) : root.save ? (
+                        <EditablePane
+                          root={root as EditableRoot}
+                          path={path}
+                          file={file}
+                          drill={drill}
+                          overview={overview}
+                          footer={treeFooter}
+                          gone={gone}
+                          shut={shut}
+                        />
+                      ) : (
+                        <ViewerPane
+                          path={path}
+                          file={file}
+                          drill={drill}
+                          overview={overview}
+                          footer={treeFooter}
+                          gone={gone}
+                          forceSource={forceSource}
+                        />
+                      )}
+                    </HeldDraftContext>
+                  </div>
+                )}
+                {root.history && view === "deleted" && !isGone && (
+                  <DeletedRowsKept key={root.key.join("/")} />
+                )}
+                <FilesBack
+                  blocked={blocked}
+                  back={!blocked && !isGone && !shut && !file.isPending}
+                  answered={serverAnswered(file)}
+                  path={path}
+                  body={body}
+                />
+              </div>
+              {!isGone && aside}
             </div>
-            {!isGone && aside}
           </div>
-        </div>
-      </EmptyRootContext>
+        </EmptyRootContext>
+      </DeletedFromContext>
     </ChangesProvider>
   );
+}
+
+/** Where the focus goes once versions mode is left on the same file: to History, or after a restore to the file's name.
+ *  Only if it was left on the page's body. Returns what a restore calls. */
+function useVersionsFocus(body: RefObject<HTMLElement | null>, path: string, shown: boolean) {
+  const before = useRef({ path, shown });
+  const restored = useRef(false);
+  const wanted = useRef<string>(undefined);
+  useEffect(() => {
+    const was = before.current;
+    before.current = { path, shown };
+    if (was.path !== path || shown) wanted.current = undefined;
+    else if (was.shown) wanted.current = restored.current ? "h2[tabindex='-1']" : "[data-history]";
+    if (!shown) restored.current = false;
+    if (!wanted.current) return;
+    const lost = !document.activeElement || document.activeElement === document.body;
+    const target = body.current?.querySelector<HTMLElement>(wanted.current);
+    if (!lost) wanted.current = undefined;
+    else if (target) {
+      wanted.current = undefined;
+      target.focus();
+    }
+  });
+  return useCallback(() => {
+    restored.current = true;
+  }, []);
+}
+
+/** The name of what a restore's Open has opened takes the focus once it shows, unless the focus is somewhere by then:
+ *  what was pressed is gone with its toast or its row. Returns whether this path was opened that way. */
+function useNameFocus(body: RefObject<HTMLElement | null>, path: string, deleted: boolean) {
+  const { state, href } = useLocation();
+  const asked = state.filesFocusName === path;
+  const visit = `${state.key ?? ""} ${href}`;
+  const done = useRef<string>(undefined);
+  useEffect(() => {
+    if (!asked || deleted || done.current === visit) return;
+    const at = document.activeElement;
+    if (at && at !== document.body && !inToaster(at)) {
+      done.current = visit;
+      return;
+    }
+    const name = body.current?.querySelector<HTMLElement>("h2[tabindex='-1']");
+    if (!name) return;
+    done.current = visit;
+    name.focus();
+  });
+  return asked;
+}
+
+/** Once the deleted files are left on the same path, the focus goes back to what opened them, if it was left on the
+ *  page's body. Returns where the opener is noted. */
+function useDeletedFocus(path: string, shown: boolean, naming: boolean) {
+  const root = useFileRoot();
+  const qc = useQueryClient();
+  const from = useRef(DELETED_FROM_MENU);
+  const before = useRef({ path, shown });
+  const wanted = useRef<string>(undefined);
+  useEffect(() => {
+    const was = before.current;
+    before.current = { path, shown };
+    if (was.path !== path || shown || naming) wanted.current = undefined;
+    else if (was.shown) wanted.current = from.current;
+    if (!shown && was.shown) from.current = DELETED_FROM_MENU;
+    if (!wanted.current) return;
+    if (document.activeElement && document.activeElement !== document.body) {
+      wanted.current = undefined;
+      return;
+    }
+    let target = document.querySelector<HTMLElement>(wanted.current);
+    // The empty root's button is gone once the root holds something.
+    const top = qc.getQueryData(folderQuery(root, "").queryKey);
+    if (!target && wanted.current === DELETED_FROM_EMPTY && top && top.total > 0)
+      target = document.querySelector<HTMLElement>(DELETED_FROM_MENU);
+    if (!target) return;
+    wanted.current = undefined;
+    target.focus();
+  });
+  return from;
 }
 
 /** Why none of the root's files can be shown, by the page's own query: kept while that query runs again, until it
@@ -358,9 +502,9 @@ function EditablePane({
   // Mirrored up by effect, not derived in FileBrowser: the draft hook needs root.save, so only this pane can call it.
   const setHeld = useContext(HeldDraftContext);
   useEffect(() => {
-    setHeld(held);
-    return () => setHeld("nothing");
-  }, [held, setHeld]);
+    setHeld(path, held);
+    return () => setHeld(path, "nothing");
+  }, [path, held, setHeld]);
   const rest = (
     <QueryPane
       path={path}

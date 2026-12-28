@@ -108,7 +108,12 @@ test("a project's page is headed by its name, over a lead row and its files", as
   }
   expect((await screen.findAllByText("plan.md")).length).toBeGreaterThan(0);
   await openMenu("Brownie");
-  expect(menuItems()).toEqual(["Edit details…", "Copy folder path", "Archive project"]);
+  expect(menuItems()).toEqual([
+    "Edit details…",
+    "Copy folder path",
+    "Deleted files…",
+    "Archive project",
+  ]);
 });
 
 test.each([
@@ -116,9 +121,9 @@ test.each([
     "/projects/p1",
     "Brownie",
     "shared/brownie",
-    ["Edit details…", "Copy folder path", "Archive project"],
+    ["Edit details…", "Copy folder path", "Deleted files…", "Archive project"],
   ],
-  ["/projects/everyone", "Everyone", "shared/everyone", ["Copy folder path"]],
+  ["/projects/everyone", "Everyone", "shared/everyone", ["Copy folder path", "Deleted files…"]],
 ])("%s: Copy folder path copies the folder's path", async (path, name, folder, items) => {
   serve();
   renderApp(path, alice);
@@ -135,12 +140,31 @@ test.each([
     "/projects/p1",
     "Brownie",
     35,
-    ["Upload", "New folder", "Edit details…", "Copy folder path", "Archive project"],
+    [
+      "Upload",
+      "New folder",
+      "Edit details…",
+      "Copy folder path",
+      "Deleted files…",
+      "Archive project",
+    ],
     false,
   ],
-  ["/projects/p1", "Brownie", 37, ["Edit details…", "Copy folder path", "Archive project"], true],
-  ["/projects/everyone", "Everyone", 35, ["Upload", "New folder", "Copy folder path"], false],
-  ["/projects/everyone", "Everyone", 37, ["Copy folder path"], true],
+  [
+    "/projects/p1",
+    "Brownie",
+    37,
+    ["Edit details…", "Copy folder path", "Deleted files…", "Archive project"],
+    true,
+  ],
+  [
+    "/projects/everyone",
+    "Everyone",
+    35,
+    ["Upload", "New folder", "Copy folder path", "Deleted files…"],
+    false,
+  ],
+  ["/projects/everyone", "Everyone", 37, ["Copy folder path", "Deleted files…"], true],
 ])("%s (%s) in a header of %irem: the menu holds %j", async (path, name, rem, items, buttons) => {
   stubPageWidth(rem * 16);
   serve();
@@ -169,10 +193,15 @@ test.each([
       "Project details",
       "Edit details…",
       "Copy folder path",
+      "Deleted files…",
       "Archive project",
     ],
   ],
-  ["/projects/everyone", "Everyone", ["Refresh", "Upload", "New folder", "Copy folder path"]],
+  [
+    "/projects/everyone",
+    "Everyone",
+    ["Refresh", "Upload", "New folder", "Copy folder path", "Deleted files…"],
+  ],
 ])("%s in a header under 12rem has Refresh first in its menu", async (path, name, items) => {
   stubPageWidth(TINY_HEADER);
   serve();

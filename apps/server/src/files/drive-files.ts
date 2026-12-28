@@ -2,6 +2,7 @@ import path from "node:path";
 import { Readable } from "node:stream";
 import {
   type FileEntry,
+  type FileView,
   type FolderListing,
   MAX_TEXT_BYTES,
   needsRepair,
@@ -122,20 +123,37 @@ async function* capped(
   }
 }
 
-/** The first `bytes` of a file on the drive (fewer when it is shorter); the rest is never read. */
-async function readHead(drive: DriveClient, file: string, bytes: number): Promise<Buffer> {
+/** A file's bytes: those of the file at a path, or of one of its versions. */
+export type FileContent = {
+  size: number;
+  /** From the start, a new stream each time. Rejects when nothing is there any more. */
+  stream: () => Promise<NodeJS.ReadableStream>;
+};
+
+/** What `drive` has at the path. */
+const contentAt = (drive: DriveClient, abs: string, size: number): FileContent => ({
+  size,
+  stream: async () => {
+    const s = await drive.readStream(abs);
+    if (!s) throw notFound();
+    return s.body;
+  },
+});
+
+/** The first bytes of a file, up to one text's limit; the rest is never read. */
+async function readHead(file: FileContent): Promise<Buffer> {
+  const bytes = Math.min(file.size, MAX_TEXT_BYTES);
   if (bytes <= 0) return Buffer.alloc(0);
-  const s = await drive.readStream(file);
-  if (!s) throw notFound();
+  const body = await file.stream();
   const chunks: Buffer[] = [];
   let n = 0;
   try {
-    for await (const c of s.body as AsyncIterable<Buffer | string>) {
+    for await (const c of body as AsyncIterable<Buffer | string>) {
       const b = Buffer.from(c);
       chunks.push(b);
       n += b.length;
       if (n >= bytes) {
-        (s.body as { destroy?: () => void }).destroy?.();
+        (body as { destroy?: () => void }).destroy?.();
         break;
       }
     }
@@ -145,7 +163,30 @@ async function readHead(drive: DriveClient, file: string, bytes: number): Promis
   return Buffer.concat(chunks).subarray(0, bytes);
 }
 
-const notFound = () => new ApiError(404, "path_not_found", "Nothing at this path.");
+/** What the browser shows for a file's bytes. */
+export async function fileView(file: FileContent): Promise<FileView> {
+  const download = { kind: "file" as const, tooLarge: false };
+  if (file.size === 0) return { kind: "text", content: "", hash: fileHash(Buffer.alloc(0)) };
+  const head = await readHead(file);
+  const sniffed = sniffType(head);
+  if (!("kind" in sniffed)) return download;
+  if (sniffed.kind === "image")
+    return { kind: "image", mime: sniffed.mime, width: sniffed.width, height: sniffed.height };
+  if (file.size > MAX_TEXT_BYTES) return { kind: "file", tooLarge: true };
+  if (sniffed.kind === "text")
+    return { kind: "text", content: head.toString("utf8"), hash: fileHash(head) };
+  return download;
+}
+
+/** A file's bytes to send under this name. */
+export async function rawFile(file: FileContent, name: string): Promise<RawFile> {
+  const sniffed = sniffType(await readHead(file));
+  const image = "kind" in sniffed && sniffed.kind === "image" ? sniffed.mime : undefined;
+  const meta = { size: file.size, name, ...(image ? { image } : {}) };
+  return file.size === 0 ? meta : { ...meta, stream: (await file.stream()) as Readable };
+}
+
+export const notFound = () => new ApiError(404, "path_not_found", "Nothing at this path.");
 const linkOutside = () => new ApiError(403, "link_outside", OUTSIDE_MESSAGE);
 const unreachable = (cause?: unknown) =>
   Object.assign(
@@ -168,6 +209,7 @@ async function awaitBriefly(job: Promise<void>): Promise<void> {
     clearTimeout(timer);
   }
 }
+export const notAFile = () => new ApiError(422, "not_a_file", "That's a folder, not a file.");
 const notRegularFile = () =>
   new ApiError(422, "not_a_regular_file", "Only regular files can be saved.");
 
@@ -282,7 +324,7 @@ export class DriveFiles {
   }
 
   /** What was just written. In a shared folder it is saved, whatever becomes of this look. */
-  private async written(abs: string): Promise<DriveEntry | undefined> {
+  async written(abs: string): Promise<DriveEntry | undefined> {
     try {
       return await this.looker.stat(abs);
     } catch (e) {
@@ -292,8 +334,17 @@ export class DriveFiles {
   }
 
   /** `driveFailure`, and in a shared folder a drive that didn't answer is `files_unreachable`. */
-  private failure(e: unknown): unknown {
+  failure(e: unknown): unknown {
     return this.isShared && noAnswer(e) ? unreachable(e) : driveFailure(e);
+  }
+
+  /**
+   * Where the segments lead, once the folder is known to be at its place: for what works with a file's history. `sure`
+   * as in `checkRoot`.
+   */
+  async find(segments: string[], access: Access, o: { sure?: boolean } = {}): Promise<Resolved> {
+    await this.checkRoot(o);
+    return this.resolve(segments, access);
   }
 
   private refuseCredential(p: string): void {
@@ -485,26 +536,9 @@ export class DriveFiles {
         // A generated file is in the agent's own folder, so never a linked one.
         ...(this.isGenerated(r.abs) ? { readOnly: "generated" as const } : {}),
       };
-      const download = { kind: "file" as const, tooLarge: false };
       if (r.entry.kind === "dir") return { ...base, view: { kind: "folder" } };
-      if (r.entry.kind !== "file") return { ...base, view: download };
-      if (size === 0)
-        return { ...base, view: { kind: "text", content: "", hash: fileHash(Buffer.alloc(0)) } };
-      const head = await readHead(this.reader, r.abs, Math.min(size, MAX_TEXT_BYTES));
-      const sniffed = sniffType(head);
-      if (!("kind" in sniffed)) return { ...base, view: download };
-      if (sniffed.kind === "image")
-        return {
-          ...base,
-          view: { kind: "image", mime: sniffed.mime, width: sniffed.width, height: sniffed.height },
-        };
-      if (size > MAX_TEXT_BYTES) return { ...base, view: { kind: "file", tooLarge: true } };
-      if (sniffed.kind === "text")
-        return {
-          ...base,
-          view: { kind: "text", content: head.toString("utf8"), hash: fileHash(head) },
-        };
-      return { ...base, view: download };
+      if (r.entry.kind !== "file") return { ...base, view: { kind: "file", tooLarge: false } };
+      return { ...base, view: await fileView(contentAt(this.reader, r.abs, size)) };
     } catch (e) {
       throw this.failure(e);
     }
@@ -516,19 +550,11 @@ export class DriveFiles {
       await this.checkRoot();
       const r = await this.resolve(segments, "read");
       if (!r.entry) throw notFound();
-      if (r.entry.kind === "dir")
-        throw new ApiError(422, "not_a_file", "That's a folder, not a file.");
+      if (r.entry.kind === "dir") throw notAFile();
       if (r.entry.kind !== "file")
         throw new ApiError(422, "not_a_regular_file", "Only regular files can be downloaded.");
-      const name = segments.at(-1) ?? "";
-      const size = r.entry.size ?? 0;
-      const sniffed = sniffType(await readHead(this.reader, r.abs, Math.min(size, MAX_TEXT_BYTES)));
-      const image = "kind" in sniffed && sniffed.kind === "image" ? sniffed.mime : undefined;
-      const meta = { size, name, ...(image ? { image } : {}) };
-      if (size === 0) return meta;
-      const s = await this.reader.readStream(r.abs);
-      if (!s) throw notFound();
-      return { ...meta, stream: s.body as Readable };
+      const content = contentAt(this.reader, r.abs, r.entry.size ?? 0);
+      return await rawFile(content, segments.at(-1) ?? "");
     } catch (e) {
       throw this.failure(e);
     }

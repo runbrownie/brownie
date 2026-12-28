@@ -3,6 +3,7 @@ import { type IncomingMessage, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { PassThrough } from "node:stream";
 import { schema } from "@brownie/db";
+import type { DeletedFiles, FileVersions, Restored } from "@brownie/shared";
 import { eq, inArray } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { FakeDriver } from "../agents/testing/fake-driver.ts";
@@ -23,7 +24,7 @@ import { createFakeRunner } from "../runners/testing/fake-runner.ts";
 import { createTestDb, makeTestApp, type signUp, TEST_ORIGIN } from "../test/helpers.ts";
 import { seedTestUser, testRef } from "../test/principals.ts";
 import { AclSync, orgChangeJobs } from "./acl-sync.ts";
-import { type AclEntry, type DriveClient, httpDriveClient } from "./client.ts";
+import { type AclEntry, type DriveChange, type DriveClient, httpDriveClient } from "./client.ts";
 import { driveIssuer } from "./issuer.ts";
 import {
   agentFolder,
@@ -1010,6 +1011,526 @@ describe.skipIf(!enabled)("an archived and a deleted project, against mindmount"
       await drive.removeFolder(next.path);
     }
   }, 120_000);
+
+  /** The rows of a project's deleted files, all of them in one answer. */
+  const gone = async (p: Made) => {
+    const res = await get(`/${p.id}/deleted`);
+    expect(res.statusCode, res.body).toBe(200);
+    const { entries, next } = res.json<DeletedFiles>();
+    expect(next).toBeUndefined();
+    return entries.map((e) => [e.path, e.kind, e.files]);
+  };
+
+  test("the deleted files of a new project in a deleted project's folder are its own only", async () => {
+    const assigned = await agent();
+    const old = await project(name(), assigned);
+    for (const f of ["gone.md", "sub/a.md", "stays.md"])
+      await drive.write(`${old.path}/${f}`, Buffer.from(f));
+    await drive.remove(`${old.path}/gone.md`);
+    await drive.removeFolder(`${old.path}/sub`);
+    // Control: the old project lists them.
+    expect(await gone(old)).toEqual([
+      ["sub", "folder", 1],
+      ["gone.md", "file", 1],
+    ]);
+    const mark = ((await drive.lastChangeId(old.path)) as number) + 1;
+    await archive(old);
+    await askToDelete(old);
+    await deleted(old);
+
+    const next = await project(old.name, assigned);
+    try {
+      expect(next.path).toBe(old.path);
+      expect(await gone(next)).toEqual([]);
+      const from = (await get(`/${next.id}/deleted?before=${mark}`)).json<DeletedFiles>();
+      expect([from.entries, from.next]).toEqual([[], undefined]);
+      await drive.write(`${next.path}/new.md`, Buffer.from("new"));
+      await drive.remove(`${next.path}/new.md`);
+      expect(await gone(next)).toEqual([["new.md", "file", 1]]);
+    } finally {
+      await drive.removeFolder(next.path);
+    }
+  }, 60_000);
+
+  test("a project's folder that was deleted and made again still lists its files", async () => {
+    const p = await project(name(), await agent());
+    try {
+      await drive.write(`${p.path}/a.md`, Buffer.from("a"));
+      await drive.write(`${p.path}/sub/b.md`, Buffer.from("b"));
+      await drive.write(`${p.path}/sub/c.md`, Buffer.from("c"));
+      await drive.removeFolder(p.path);
+      await app.app.acl.attempt([{ kind: "project", projectId: p.id }]);
+      expect((await gone(p)).sort()).toEqual([
+        ["README.md", "file", 1],
+        ["a.md", "file", 1],
+        ["sub", "folder", 2],
+      ]);
+    } finally {
+      await drive.removeFolder(p.path);
+    }
+  }, 60_000);
+
+  test("a file that was deleted, restored and then renamed isn't listed as deleted", async () => {
+    const p = await project(name(), await agent());
+    const file = `${p.path}/d/plan.md`;
+    const deletedAndBack = async () => {
+      await drive.remove(file);
+      const id = (await drive.lastChangeId(file)) as number;
+      await drive.restore(file, id - 1, { ifUnchangedSince: id });
+    };
+    try {
+      await drive.write(file, Buffer.from("plan"));
+      await deletedAndBack();
+      await drive.move(file, `${p.path}/d/final.md`);
+      expect(await gone(p)).toEqual([]);
+      await drive.move(`${p.path}/d/final.md`, file);
+      await deletedAndBack();
+      await drive.move(`${p.path}/d`, `${p.path}/d2`);
+      expect(await gone(p)).toEqual([]);
+    } finally {
+      await drive.removeFolder(p.path);
+    }
+  }, 60_000);
+
+  test("a deleted file is listed while and after a folder has its name, and after a link had it", async () => {
+    const p = await project(name(), await agent());
+    const at = (file: string) => `${p.path}/${file}`;
+    try {
+      for (const file of ["folder", "list-and-history", "link"]) {
+        await drive.write(at(file), Buffer.from(file));
+        await drive.remove(at(file));
+      }
+      await drive.setAcl(at("folder"), []);
+      await drive.setAcl(at("list-and-history"), []);
+      await drive.setAnchor(at("list-and-history"), "on");
+      await drive.link(at("link"), at("README.md"));
+      expect(await gone(p)).toEqual([
+        ["list-and-history", "file", 1],
+        ["folder", "file", 1],
+      ]);
+      await drive.removeFolder(at("folder"));
+      await drive.removeFolder(at("list-and-history"));
+      await drive.unlink(at("link"));
+      expect(await gone(p)).toEqual([
+        ["link", "file", 1],
+        ["list-and-history", "file", 1],
+        ["folder", "file", 1],
+      ]);
+    } finally {
+      await drive.removeFolder(p.path);
+    }
+  }, 60_000);
+
+  test("a deleted file is listed while a new file, or a folder with its own list, has its name, and after that one was moved", async () => {
+    const p = await project(name(), await agent());
+    const at = (file: string) => `${p.path}/${file}`;
+    try {
+      for (const file of ["plan.md", "folder", "moved-to.md"]) {
+        await drive.write(at(file), Buffer.from(file));
+        await drive.remove(at(file));
+      }
+      await drive.write(at("plan.md"), Buffer.from("a new plan"));
+      await drive.setAcl(at("folder"), []);
+      await drive.write(at("other.md"), Buffer.from("other"));
+      await drive.move(at("other.md"), at("moved-to.md"));
+      const all = [
+        ["moved-to.md", "file", 1],
+        ["folder", "file", 1],
+        ["plan.md", "file", 1],
+      ];
+      expect(await gone(p)).toEqual(all);
+      await drive.move(at("plan.md"), at("final.md"));
+      await drive.move(at("folder"), at("folder-2"));
+      await drive.move(at("moved-to.md"), at("other.md"));
+      expect(await gone(p)).toEqual(all);
+    } finally {
+      await drive.removeFolder(p.path);
+    }
+  }, 60_000);
+
+  /** The id of the newest delete of a file at the path, or of one in the folder; 0 without one. */
+  const deleteOf = async (p: Made, path: string, kind: "file" | "folder") => {
+    const { changes } = await drive.changes(p.path, { recursive: true, op: "delete" });
+    const at = `${p.path}/${path}`;
+    const isOf = (c: DriveChange) =>
+      kind === "file" ? c.path === at : c.path?.startsWith(`${at}/`);
+    return changes.find((c) => isOf(c) && c.hash !== null)?.id ?? 0;
+  };
+  const restore = async (p: Made, path: string, kind: "file" | "folder", id?: number) => {
+    const body = { kind, id: id ?? (await deleteOf(p, path, kind)) };
+    const res = await post(`/${p.id}/deleted/restore`, { path, ...body });
+    return res.statusCode === 200
+      ? res.json<Restored>()
+      : { status: res.statusCode, code: res.json().error.code };
+  };
+  const NOTHING = { status: 404, code: "nothing_deleted" };
+  const restored = (path: string, o: Partial<Restored> = {}) => ({
+    path,
+    renamed: false,
+    files: 1,
+    failed: 0,
+    ...o,
+  });
+  const text = async (path: string) => (await drive.read(path))?.body.toString();
+  /** The paths of the project's files, without its README. */
+  const files = async (p: Made) =>
+    (await drive.glob(p.path, "**")).paths
+      .map((path) => path.slice(p.path.length + 1))
+      .filter((path) => path !== "README.md")
+      .sort();
+
+  test("the files of a project's folder that was deleted and made again are restored, and its agents alone read them", async () => {
+    const [assigned, other] = [await agent(), await agent()];
+    const p = await project(name(), assigned);
+    try {
+      await drive.write(`${p.path}/a.md`, Buffer.from("a"));
+      await drive.write(`${p.path}/sub/b.md`, Buffer.from("b"));
+      await drive.write(`${p.path}/sub/deep/c.md`, Buffer.from("c"));
+      await drive.remove(`${p.path}/sub/b.md`);
+      await drive.removeFolder(p.path);
+      await app.app.acl.attempt([{ kind: "project", projectId: p.id }]);
+      expect(await restore(p, "a.md", "file")).toEqual(restored("a.md"));
+      expect(await restore(p, "sub", "folder")).toEqual(restored("sub", { files: 2 }));
+      expect(await files(p)).toEqual(["a.md", "sub/b.md", "sub/deep/c.md"]);
+      const row = (await drive.changes(`${p.path}/a.md`)).changes[0];
+      expect(row).toMatchObject({ op: "restore", actor: user.user.id });
+      for (const [file, body] of [
+        ["a.md", "a"],
+        ["sub/b.md", "b"],
+        ["sub/deep/c.md", "c"],
+      ]) {
+        const read = async () => (await as(assigned).read(`${p.path}/${file}`))?.body.toString();
+        await expect.poll(() => read().catch(() => ""), { timeout: 5000 }).toBe(body);
+        expect(await as(other).read(`${p.path}/${file}`)).toBeUndefined();
+      }
+      expect(await status(as(other).list(p.path))).toBe(200);
+      expect(await as(other).list(p.path)).toEqual([]);
+    } finally {
+      await drive.removeFolder(p.path);
+    }
+  }, 60_000);
+
+  test("nothing of a deleted project is restored into a new one in its folder", async () => {
+    const assigned = await agent();
+    const old = await project(name(), assigned);
+    for (const f of ["gone.md", "sub/a.md"]) await drive.write(`${old.path}/${f}`, Buffer.from(f));
+    await drive.remove(`${old.path}/gone.md`);
+    await archive(old);
+    await askToDelete(old);
+    await deleted(old);
+    const next = await project(old.name, assigned);
+    try {
+      expect(next.path).toBe(old.path);
+      expect(await restore(next, "gone.md", "file")).toEqual(NOTHING);
+      expect(await restore(next, "sub", "folder")).toEqual(NOTHING);
+      expect(await files(next)).toEqual([]);
+    } finally {
+      await drive.removeFolder(next.path);
+    }
+  }, 60_000);
+
+  test("a file is restored after a folder or a link was made and deleted at its name", async () => {
+    const p = await project(name(), await agent());
+    const at = (file: string) => `${p.path}/${file}`;
+    const names = ["folder", "list-and-history", "link"];
+    try {
+      for (const file of names) {
+        await drive.write(at(file), Buffer.from(file));
+        await drive.remove(at(file));
+      }
+      await drive.setAcl(at("folder"), []);
+      await drive.setAcl(at("list-and-history"), []);
+      await drive.setAnchor(at("list-and-history"), "on");
+      await drive.link(at("link"), at("README.md"));
+      await drive.removeFolder(at("folder"));
+      await drive.removeFolder(at("list-and-history"));
+      await drive.unlink(at("link"));
+      for (const file of names) {
+        expect(await restore(p, file, "file"), file).toEqual(restored(file));
+        expect(await text(at(file))).toBe(file);
+      }
+    } finally {
+      await drive.removeFolder(p.path);
+    }
+  }, 60_000);
+
+  test("under a taken name a file and a folder are restored once, also by two at once", async () => {
+    const p = await project(name(), await agent());
+    const at = (file: string) => `${p.path}/${file}`;
+    const inside = ["1.md", "2.md", "3.md", "4.md", "5.md", "sub/6.md"];
+    try {
+      for (const n of [1, 2, 3, 4, 5]) {
+        for (const taken of [false, true]) {
+          const [file, folder] = [`f${n}${taken}.md`, `d${n}${taken}`];
+          await drive.write(at(file), Buffer.from("file"));
+          for (const f of inside) await drive.write(at(`${folder}/${f}`), Buffer.from(f));
+          await drive.remove(at(file));
+          await drive.removeFolder(at(folder));
+          if (taken) {
+            await drive.write(at(file), Buffer.from("another"));
+            await drive.write(at(`${folder}/new.md`), Buffer.from("new"));
+          }
+          const [toFile, toFolder] = taken
+            ? [`f${n}${taken} (restored).md`, `${folder} (restored)`]
+            : [file, folder];
+          const both = async (path: string, kind: "file" | "folder", to: string) => {
+            const id = await deleteOf(p, path, kind);
+            const once = () => restore(p, path, kind, id);
+            const answers = await Promise.all([once(), once()]);
+            const count = kind === "file" ? 1 : inside.length;
+            const back = restored(to, { renamed: taken, files: count });
+            expect(answers).toContainEqual(back);
+            for (const answer of answers) expect([back, NOTHING]).toContainEqual(answer);
+            expect(await once()).toEqual(NOTHING);
+          };
+          await both(file, "file", toFile);
+          await both(folder, "folder", toFolder);
+          const mine = (await files(p)).filter(
+            (f) => f.startsWith(`f${n}${taken}`) || f.startsWith(folder),
+          );
+          expect(mine).toEqual(
+            [
+              ...(taken ? [file, `${folder}/new.md`] : []),
+              toFile,
+              ...inside.map((f) => `${toFolder}/${f}`),
+            ].sort(),
+          );
+          expect(await text(at(toFile))).toBe("file");
+        }
+      }
+    } finally {
+      await drive.removeFolder(p.path);
+    }
+  }, 120_000);
+
+  /** What a person gets who presses Restore in the file's row. */
+  const press = async (p: Made, path: string) => {
+    const { entries } = (await get(`/${p.id}/deleted`)).json<DeletedFiles>();
+    const row = entries.find((e) => e.path === path);
+    if (row?.kind !== "file") throw new Error(`${path} isn't listed`);
+    return restore(p, path, "file", row.id);
+  };
+  const inProject = async (
+    run: (
+      p: Made,
+      write: (path: string, body: string) => Promise<unknown>,
+      at: (path: string) => string,
+    ) => Promise<void>,
+  ) => {
+    const p = await project(name(), await agent());
+    const at = (path: string) => `${p.path}/${path}`;
+    try {
+      await run(p, (path, body) => drive.write(at(path), Buffer.from(body)), at);
+    } finally {
+      await drive.removeFolder(p.path);
+    }
+  };
+
+  test(
+    "a deleted plan.md is listed after a new one was written, and comes back beside it once",
+    () =>
+      inProject(async (p, write, at) => {
+        await write("plan.md", "old");
+        await write("plan.md", "old, changed");
+        await drive.remove(at("plan.md"));
+        const id = await deleteOf(p, "plan.md", "file");
+        await write("plan.md", "new");
+        expect(await gone(p)).toEqual([["plan.md", "file", 1]]);
+        const answers = await Promise.all([press(p, "plan.md"), restore(p, "plan.md", "file", id)]);
+        expect(answers).toContainEqual(restored("plan (restored).md", { renamed: true }));
+        expect(await restore(p, "plan.md", "file", id)).toEqual(NOTHING);
+        expect(await gone(p)).toEqual([]);
+        expect(await files(p)).toEqual(["plan (restored).md", "plan.md"]);
+        expect(await text(at("plan.md"))).toBe("new");
+        expect(await text(at("plan (restored).md"))).toBe("old, changed");
+        const versions = (
+          await get(`/${p.id}/versions/${encodeURIComponent("plan (restored).md")}`)
+        ).json<FileVersions>();
+        expect(versions.versions.length).toBeGreaterThan(1);
+
+        // And beside a folder.
+        await write("n", "a file");
+        await drive.remove(at("n"));
+        await write("n/in.md", "in");
+        expect(await press(p, "n")).toEqual(restored("n (restored)", { renamed: true }));
+        expect(await text(at("n (restored)"))).toBe("a file");
+      }),
+    60_000,
+  );
+
+  test(
+    "the newest delete with another content than the file that is there is listed",
+    () =>
+      inProject(async (p, write, at) => {
+        await write("a.md", "v1");
+        await drive.remove(at("a.md"));
+        await write("a.md", "v2");
+        await drive.remove(at("a.md"));
+        await write("a.md", "v2");
+        expect(await gone(p)).toEqual([["a.md", "file", 1]]);
+        expect(await press(p, "a.md")).toEqual(restored("a (restored).md", { renamed: true }));
+        expect(await text(at("a (restored).md"))).toBe("v1");
+        expect(await gone(p)).toEqual([]);
+      }),
+    60_000,
+  );
+
+  test(
+    "two files that were deleted at one path come back one after the other",
+    () =>
+      inProject(async (p, write, at) => {
+        for (const body of ["older", "newer"]) {
+          await write("a.md", body);
+          await drive.remove(at("a.md"));
+        }
+        expect(await gone(p)).toEqual([["a.md", "file", 1]]);
+        expect(await press(p, "a.md")).toEqual(restored("a.md"));
+        expect(await press(p, "a.md")).toEqual(restored("a (restored).md", { renamed: true }));
+        expect(await gone(p)).toEqual([]);
+        expect(await text(at("a.md"))).toBe("newer");
+        expect(await text(at("a (restored).md"))).toBe("older");
+      }),
+    60_000,
+  );
+
+  test(
+    "of a folder that was deleted and built again, the files whose content changed are listed",
+    () =>
+      inProject(async (p, write, at) => {
+        const paths = Array.from({ length: 12 }, (_, i) => `dist/${i % 3 ? "js/" : ""}${i}.js`);
+        for (const path of paths) await write(path, path);
+        await drive.removeFolder(at("dist"));
+        for (const path of paths) await write(path, path);
+        expect(await gone(p)).toEqual([]);
+        await drive.removeFolder(at("dist"));
+        for (const [i, path] of paths.entries()) await write(path, i < 2 ? "changed" : path);
+        expect((await gone(p)).sort()).toEqual([
+          ["dist/0.js", "file", 1],
+          ["dist/js/1.js", "file", 1],
+        ]);
+      }),
+    60_000,
+  );
+
+  test(
+    "while a link has its name a deleted file is neither listed nor restored",
+    () =>
+      inProject(async (p, write, at) => {
+        await write("a.md", "a");
+        await drive.remove(at("a.md"));
+        const id = await deleteOf(p, "a.md", "file");
+        await drive.link(at("a.md"), at("README.md"));
+        expect(await gone(p)).toEqual([]);
+        expect(await restore(p, "a.md", "file", id)).toEqual(NOTHING);
+        await drive.unlink(at("a.md"));
+        expect(await press(p, "a.md")).toEqual(restored("a.md"));
+        expect(await text(at("a.md"))).toBe("a");
+      }),
+    60_000,
+  );
+
+  test(
+    "what was deleted in a .git folder that is there isn't listed, and a deleted folder comes back with its own",
+    () =>
+      inProject(async (p, write, at) => {
+        const paths = ["repo/.git/HEAD", "repo/.git/refs/main", "repo/a.ts"];
+        for (const path of paths) await write(path, path);
+        await drive.remove(at("repo/.git/HEAD"));
+        await drive.removeFolder(at("repo/.git/refs"));
+        await write("repo/.git/stays", "stays");
+        expect(await gone(p)).toEqual([]);
+        expect(await restore(p, "repo/.git/HEAD", "file")).toEqual(NOTHING);
+        expect(await restore(p, "repo/.git/refs", "folder")).toEqual(NOTHING);
+        await drive.removeFolder(at("repo"));
+        expect(await gone(p)).toEqual([["repo", "folder", 4]]);
+        const row = await deleteOf(p, "repo", "folder");
+        expect(await restore(p, "repo", "folder", row)).toEqual(restored("repo", { files: 4 }));
+        expect(await files(p)).toEqual([...paths, "repo/.git/stays"].sort());
+        // The row doesn't bring back what was deleted after it.
+        await drive.remove(at("repo/a.ts"));
+        expect(await restore(p, "repo", "folder", row)).toEqual(NOTHING);
+      }),
+    60_000,
+  );
+
+  test(
+    "a folder whose name a file or a link has is restored once that one is deleted",
+    () =>
+      inProject(async (p, write, at) => {
+        const TAKEN = { status: 409, code: "exists" };
+        await write("d/a.md", "a");
+        await write("l/b.md", "b");
+        await write("o/there", "o");
+        await drive.removeFolder(at("d"));
+        await drive.removeFolder(at("l"));
+        await write("d", "a file");
+        await drive.link(at("l"), at("o"));
+        expect(await restore(p, "d", "folder")).toEqual(TAKEN);
+        expect(await restore(p, "l", "folder")).toEqual(TAKEN);
+        for (const path of ["l/there", "l/none"])
+          expect(await restore(p, path, "folder"), path).toEqual(NOTHING);
+        await drive.remove(at("d"));
+        await drive.unlink(at("l"));
+        expect(await restore(p, "d", "folder")).toEqual(restored("d"));
+        expect(await restore(p, "l", "folder")).toEqual(restored("l"));
+        expect(await gone(p)).toEqual([["d", "file", 1]]);
+        expect(await press(p, "d")).toEqual(restored("d (restored)", { renamed: true }));
+        expect(await files(p)).toEqual(["d (restored)", "d/a.md", "l/b.md", "o/there"]);
+      }),
+    60_000,
+  );
+
+  test.each([[false], [true]])(
+    "a restored file has the versions it had in the project (saved there: %s)",
+    async (saved) => {
+      const assigned = await agent();
+      const p = await project(name(), assigned);
+      const from = `${agentFolder(testRef(assigned))}/m.md`;
+      const file = `${p.path}/m.md`;
+      const listed = async () => {
+        const res = await get(`/${p.id}/versions/m.md`);
+        expect(res.statusCode, res.body).toBe(200);
+        return res.json<FileVersions>().versions;
+      };
+      const open = (version: number) => get(`/${p.id}/versions/m.md?version=${version}&as=raw`);
+      try {
+        await drive.setAnchor(agentFolder(testRef(assigned)), "on");
+        await drive.write(from, Buffer.from("one"));
+        await drive.as(assigned).write(from, Buffer.from("two"));
+        await drive.move(from, file);
+        if (saved) await drive.as(user.user.id).write(file, Buffer.from("three"));
+        const here = new Set((await listed()).map((v) => v.id));
+        const others = ((await drive.versions(file)) ?? []).filter((v) => !here.has(v.id));
+        expect(others.length).toBeGreaterThan(0);
+
+        const res = await app.app.inject({
+          method: "DELETE",
+          url: `/api/projects/${p.id}/files/m.md`,
+          headers: headers(),
+        });
+        expect(res.statusCode).toBe(200);
+        const row = (await drive.changes(file, { op: "delete" })).changes[0];
+        const [me] = await app.sql<{ ref: string }[]>`
+          select ref from principals where id = ${user.user.id}`;
+        const list = (await get(`/${p.id}/deleted`)).json<DeletedFiles>();
+        expect(list.entries).toEqual([
+          { path: "m.md", kind: "file", id: row?.id, files: 1, at: row?.at, by: { ref: me?.ref } },
+        ]);
+
+        expect(await restore(p, "m.md", "file")).toEqual(restored("m.md"));
+        const last = saved ? "three" : "two";
+        expect(await text(file)).toBe(last);
+        const bodies = await Promise.all(
+          (await listed()).map(async (v) => (await open(v.id)).body),
+        );
+        expect(bodies).toEqual(saved ? ["three", "three", "two"] : ["two", "two"]);
+        for (const v of others) expect((await open(v.id)).statusCode).toBe(404);
+      } finally {
+        await drive.removeFolder(p.path);
+      }
+    },
+    60_000,
+  );
 
   test("a person's upload that started before the delete ends first: neither the old folder nor a new project has the file", async () => {
     const assigned = await agent();

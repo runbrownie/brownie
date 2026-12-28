@@ -34,5 +34,7 @@ declare module "@tanstack/react-router" {
   interface HistoryState {
     /** Set by the Inbox's caught-up "Show read" link: the toggle takes focus. */
     inboxFocusShowRead?: boolean;
+    /** Files: the path just opened, whose name takes the focus. */
+    filesFocusName?: string;
   }
 }

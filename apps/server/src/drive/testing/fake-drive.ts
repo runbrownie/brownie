@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash, randomUUID } from "node:crypto";
 import {
   type AclEntry,
   type CallOptions,
@@ -6,9 +7,11 @@ import {
   DRIVE_NAME_REFUSED,
   DRIVE_OUTSIDE_FOLDER,
   DRIVE_TOO_LARGE,
+  type DriveChange,
   type DriveClient,
   type DriveEntry,
   DriveError,
+  type DriveVersion,
   type FileChange,
 } from "../client.ts";
 
@@ -16,9 +19,35 @@ const MAX_SEGMENT_BYTES = 255;
 /** The most paths one `glob` answers. */
 const GLOB_MAX = 1000;
 
-type File = { id: string; version: number; body: Buffer; modifiedAt: string; executable: boolean };
-/** `change`: the id of the change that made it. `body`: null for the version that a delete adds. */
-type Version = { change: number; at: number; body: Buffer | null };
+type File = {
+  id: string;
+  version: number;
+  body: Buffer;
+  modifiedAt: string;
+  executable: boolean;
+  /** The change that made it what it is, or brought it where it is. */
+  last: Pick<Version, "change" | "path" | "actor" | "at">;
+};
+/**
+ * `change`: the id of the change that made it. `at` and `saved`: of that change, and of the last save merged into it.
+ * `body`: null for the version that a delete adds.
+ */
+type Version = {
+  change: number;
+  kind: DriveVersion["kind"];
+  path: string;
+  actor: string;
+  at: number;
+  saved: number;
+  body: Buffer | null;
+};
+/** The clock minute of a time: a save merges into its actor's save version only within the same one. */
+const minuteOf = (at: number) => Math.floor(at / 60_000);
+/** The most rows one page of `changes` has. */
+const CHANGES_MAX = 1000;
+/** Only what is equal matters: not the drive's own hash. */
+const hashOf = (body: Buffer) => createHash("sha256").update(body).digest("hex");
+const iso = (at: number) => new Date(at).toISOString();
 
 /** A folder a token can name: from the root, without an empty or dot segment or a slash at the end. */
 const isFolderPath = (p: string) =>
@@ -76,6 +105,11 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
   files(): Map<string, Buffer>;
   /** How many past versions the files that are or were at this path or below it have, with those that deletes added. */
   pastVersions(path: string): number;
+  /**
+   * A save of the file at the path by renaming a temporary file over it, as a program does it through a mount: the file
+   * stays the same one with a new content, and the temporary (`tmp`, in the file's folder) is made and then deleted.
+   */
+  saveByRename(path: string, body: Buffer, o?: { tmp?: string; by?: string }): void;
   /** Who the last change at `path` was made as (`as`); undefined for the server's own. */
   changedBy(path: string): string | undefined;
   /** Makes the next call of `method` (on `path`, if given) that isn't held yet wait; the answer lets it go on. */
@@ -90,7 +124,11 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
   const dirs = new Set<string>(["/"]);
   const acls = new Map<string, AclEntry[]>();
   const anchors = new Map<string, "on" | "off">();
+  /** A file's versions, oldest first, by its id: they follow it through every move. */
   const versions = new Map<string, Version[]>();
+  /** Who the call that runs is made as (`as`). */
+  const acting = new AsyncLocalStorage<string>();
+  const actorNow = () => acting.getStore() ?? "brownie";
   // The ids of the folders made as such (a list or an anchor) and of the links. A file's is its own.
   const ids = new Map<string, string>();
   const identify = (p: string): string => {
@@ -125,40 +163,92 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
     dirs.has(p) ||
     [...files.keys(), ...links.keys(), ...dirs].some((k) => under(k, p)) ||
     [...acls.keys(), ...anchors.keys()].some((k) => k === p || under(k, p));
-  const history = (p: string): "on" | "off" => {
+  /** Whether what is at the path has history. */
+  const keeps = (p: string): boolean => {
     for (let d = p; ; d = parent(d)) {
       const a = anchors.get(d);
-      if (a) return a;
-      if (d === "/") return "off";
+      if (a) return a === "on";
+      if (d === "/") return false;
     }
   };
   const most = o.limit ?? Number.POSITIVE_INFINITY;
   const tooLarge = () => new DriveError(413, "too_large", DRIVE_TOO_LARGE);
-  /** Every version at the path or below it that isn't a file's present one, those that deletes added included. */
-  const past = (p: string, before = Number.POSITIVE_INFINITY) =>
-    [...versions].flatMap(([k, list]) =>
-      k === p || under(k, p)
-        ? (files.has(k) ? list.slice(0, -1) : list).filter((v) => v.change < before)
-        : [],
-    );
+  const at_ = (path: string, dir: string) => path === dir || under(path, dir);
+  /** Where each file is now, by its id. */
+  const places = () => new Map([...files].map(([path, f]) => [f.id, path]));
+  /**
+   * Every version at the path or below it, or of a file that is there now, that isn't a file's present one, those that
+   * deletes added included.
+   */
+  const past = (p: string, before = Number.POSITIVE_INFINITY) => {
+    const now = places();
+    return [...versions].flatMap(([id, list]) => {
+      const path = now.get(id);
+      const there = path !== undefined && at_(path, p);
+      return (path === undefined ? list : list.slice(0, -1)).filter(
+        (v) => v.change < before && (there || at_(v.path, p)),
+      );
+    });
+  };
   /** The id of the newest change. As on the real drive, no two versions have the same one. */
   let lastId = 0;
-  const record = (p: string, body: Buffer | null, change = ++lastId) => {
-    if (history(p) === "off") return;
-    const list = versions.get(p) ?? [];
-    list.push({ change, at: Date.now(), body });
-    versions.set(p, list);
+  const record = (
+    id: string,
+    kind: Version["kind"],
+    path: string,
+    body: Buffer | null,
+    change: number,
+  ) => {
+    const list = versions.get(id) ?? [];
+    const actor = actorNow();
+    const now = Date.now();
+    const prev = list.at(-1);
+    if (
+      kind === "save" &&
+      prev?.kind === "save" &&
+      prev.actor === actor &&
+      prev.path === path &&
+      minuteOf(prev.saved) === minuteOf(now)
+    ) {
+      prev.body = body;
+      prev.saved = now;
+    } else list.push({ change, kind, path, actor, at: now, saved: now, body });
+    versions.set(id, list);
   };
-  /** Every change of a file, oldest first; a move has both its paths. */
-  const log: { id: number; op: FileChange; paths: string[]; at: string }[] = [];
-  /** `id`: the one of its version. A move, which can have many, is logged after them, so its id is above theirs. */
-  const logged = (op: FileChange, paths: string[], id = ++lastId, at = new Date().toISOString()) =>
-    log.push({ id, op, paths, at });
+  /**
+   * Every change of a file, a link, a list and history, of a folder that somebody made as such, and every purge, oldest
+   * first. As on the real drive, only a row about a file's content has a hash.
+   */
+  const log: (Omit<DriveChange, "at" | "path"> & { at: number; path: string })[] = [];
+  const logged = (row: Pick<(typeof log)[number], "op" | "path"> & Partial<(typeof log)[number]>) =>
+    log.push({
+      id: row.id ?? ++lastId,
+      operation: randomUUID(),
+      oldPath: null,
+      actor: actorNow(),
+      at: Date.now(),
+      hash: null,
+      restoredFrom: null,
+      ...row,
+      fileId: row.fileId ?? "",
+    });
   /** The newest change of these kinds, or of any, at the path or below it. */
   const newest = (p: string, ops?: FileChange[]) =>
     log.findLast(
-      (c) => (!ops || ops.includes(c.op)) && c.paths.some((path) => path === p || under(path, p)),
+      (c) =>
+        (!ops || (ops as string[]).includes(c.op)) &&
+        [c.path, c.oldPath].some((path) => path !== null && at_(path, p)),
     );
+  /** The file that was at the path then (a change's id, or a time), and the version it had. */
+  const fileAt = (p: string, moment: number | Date) => {
+    for (const [id, list] of versions) {
+      const version = list.findLast((v) =>
+        typeof moment === "number" ? v.change <= moment : v.at <= moment.getTime(),
+      );
+      if (version?.body && version.path === p) return { id, version, body: version.body };
+    }
+    return undefined;
+  };
   const entry = (p: string): DriveEntry | undefined => {
     const f = files.get(p);
     if (f)
@@ -173,6 +263,7 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
         canWrite: true,
         linkTarget: null,
         executable: f.executable,
+        hash: hashOf(f.body),
       };
     const l = links.get(p);
     if (l !== undefined)
@@ -187,6 +278,7 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
         canWrite: true,
         linkTarget: l,
         executable: false,
+        hash: null,
       };
     if (p !== "/" && dirExists(p))
       return {
@@ -200,6 +292,7 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
         canWrite: true,
         linkTarget: null,
         executable: false,
+        hash: null,
       };
     return undefined;
   };
@@ -207,7 +300,10 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
     p: string,
     body: Buffer,
     o?: { ifMatch?: string; ifNoneMatch?: "*"; executable?: boolean },
-    op?: FileChange,
+    /** A restore, of this version; `id` is the one a file that isn't there gets. */
+    restored?: { id: string; from: number },
+    /** Of a change that is more than this one row. */
+    operation = randomUUID() as string,
   ) => {
     checkName(p);
     if (body.length > DRIVE_MAX_BYTES) throw new DriveError(413, "too_large", DRIVE_TOO_LARGE);
@@ -216,21 +312,52 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
     if (o?.ifNoneMatch === "*" && cur) throw new DriveError(412, "stale", "file already exists");
     if (o?.ifMatch && (!cur || etagOf(cur) !== o.ifMatch))
       throw new DriveError(412, "stale", "version conflict");
-    const now = new Date().toISOString();
+    const id = cur?.id ?? restored?.id ?? randomUUID();
+    const now = Date.now();
+    const change = ++lastId;
     const f: File = {
-      ...(cur ? { id: cur.id, version: cur.version + 1 } : { id: randomUUID(), version: 1 }),
+      id,
+      version: (cur?.version ?? versions.get(id)?.length ?? 0) + 1,
       body,
-      modifiedAt: now,
+      modifiedAt: iso(now),
       executable: o?.executable ?? cur?.executable ?? false,
+      last: { change, path: p, actor: actorNow(), at: now },
     };
     files.set(p, f);
     mkdirs(p);
-    const change = ++lastId;
-    record(p, body, change);
-    logged(op ?? (cur ? "write" : "create"), [p], change, now);
+    if (keeps(p)) record(id, restored ? "restore" : cur ? "save" : "create", p, body, change);
+    logged({
+      id: change,
+      operation,
+      at: now,
+      op: restored ? "restore" : cur ? "write" : "create",
+      fileId: id,
+      path: p,
+      hash: hashOf(body),
+      restoredFrom: restored?.from ?? null,
+    });
     return etagOf(f);
   };
-
+  /** Takes the file at the path away, with its own list. */
+  const deleted = (p: string, operation = randomUUID()) => {
+    const f = files.get(p);
+    if (!f) return;
+    files.delete(p);
+    acls.delete(p);
+    const change = ++lastId;
+    if (keeps(p)) record(f.id, "delete", p, null, change);
+    logged({ id: change, operation, op: "delete", fileId: f.id, path: p, hash: hashOf(f.body) });
+  };
+  const movedFile = (f: File, from: string, to: string, operation: string) => {
+    const change = ++lastId;
+    files.delete(from);
+    files.set(to, f);
+    mkdirs(to);
+    f.last = { change, path: to, actor: actorNow(), at: Date.now() };
+    // As the real drive: also one that leaves a folder with history for one without.
+    if (keeps(from) || keeps(to)) record(f.id, "move", to, f.body, change);
+    logged({ id: change, operation, op: "move", fileId: f.id, path: to, oldPath: from });
+  };
   const actors = new Map<string, string>();
   // `as` and `within` are added below, over the finished drive.
   const client: Omit<DriveClient, "as" | "within"> = {
@@ -260,21 +387,66 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
       return out;
     },
     async lastChange(asked, ops) {
-      return newest(at(asked), ops)?.at;
+      const found = newest(at(asked), ops);
+      return found && iso(found.at);
     },
-    // Only files' changes are logged here; the drive also has rows for lists and links. All versions are of files.
     async lastChangeId(asked) {
       return newest(at(asked))?.id;
     },
-    async read(p) {
-      const f = files.get(at(p));
-      return f ? { body: f.body, etag: etagOf(f) } : undefined;
-    },
-    async readStream(p) {
+    async versions(p) {
       const f = files.get(at(p));
       if (!f) return undefined;
+      return (versions.get(f.id) ?? []).toReversed().map((v) => ({
+        id: v.change,
+        path: v.path,
+        kind: v.kind,
+        actor: v.actor,
+        at: iso(v.saved),
+        size: v.body?.length ?? null,
+        hash: v.body && hashOf(v.body),
+        hasContent: v.body !== null,
+      }));
+    },
+    // Without `recursive`, only the rows of the path itself.
+    async changes(asked, { recursive, op, since, cursor } = {}) {
+      const p = followed(at(asked));
+      noFileAbove(p);
+      const there = (path: string | null) =>
+        path !== null && (recursive ? at_(path, p) : path === p);
+      const found = log
+        .filter(
+          (c) =>
+            (there(c.path) || there(c.oldPath)) &&
+            (op === undefined || c.op === op) &&
+            (since === undefined || c.at >= since.getTime()) &&
+            (cursor === undefined || c.id < cursor),
+        )
+        .sort((a, b) => b.id - a.id);
+      const page = found.slice(0, CHANGES_MAX).map((c) => ({ ...c, at: iso(c.at) }));
+      const next = found.length > CHANGES_MAX ? page.at(-1)?.id : undefined;
+      return next === undefined ? { changes: page } : { changes: page, next };
+    },
+    async read(p, o) {
+      if (o?.at === undefined) {
+        const f = files.get(at(p));
+        return f ? { body: f.body, etag: etagOf(f) } : undefined;
+      }
+      const path = followed(at(p));
+      noFileAbove(path);
+      const then = fileAt(path, o.at);
+      const etag = then && `"${then.id}:c${then.version.change}:${hashOf(then.body).slice(0, 8)}"`;
+      return then && { body: then.body, etag: etag as string };
+    },
+    async readStream(p, o) {
+      const found = await client.read(p, o);
+      if (!found) return undefined;
       const { Readable } = await import("node:stream");
-      return { body: Readable.from([f.body]), size: f.body.length, etag: etagOf(f) };
+      return {
+        body: Readable.from([found.body]),
+        size: found.body.length,
+        etag: found.etag,
+        ...(o?.at === undefined ? {} : { hashStart: hashOf(found.body).slice(0, 8) }),
+      };
     },
     // As the real drive: a write to a link writes its target, and the link stays.
     async write(p, body, o) {
@@ -291,29 +463,24 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
       const [from, to] = [at(askedFrom), at(askedTo)];
       if (!entry(from)) throw notFound();
       if (entry(to)) throw alreadyExists();
+      const operation = randomUUID();
       const f = files.get(from);
       if (f) {
-        files.delete(from);
-        record(from, null);
-        files.set(to, f);
-        mkdirs(to);
-        record(to, f.body);
         // The file's own list goes with it.
         const list = acls.get(from);
         if (acls.delete(from) && list) acls.set(to, list);
-        logged("move", [from, to]);
+        movedFile(f, from, to, operation);
         return;
       }
       const isDir = !links.has(from);
       // A link or a folder: the folder with everything under it, its anchors and ACLs included.
       const moved = (k: string) => `${to}${k.slice(from.length)}`;
       const inside = (k: string) => k === from || under(k, from);
-      for (const [k, v] of [...files]) {
-        if (!inside(k)) continue;
-        files.delete(k);
-        record(k, null);
-        files.set(moved(k), v);
-        record(moved(k), v.body);
+      const rows = new Set([...ids.keys(), ...files.keys()].filter(inside));
+      for (const k of rows) {
+        const file = files.get(k);
+        if (file) movedFile(file, k, moved(k), operation);
+        else logged({ op: "move", fileId: ids.get(k), path: moved(k), oldPath: k, operation });
       }
       for (const m of [links, acls, anchors, ids] as Map<string, unknown>[])
         for (const [k, v] of [...m])
@@ -328,28 +495,23 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
         }
       if (isDir) dirs.add(to);
       mkdirs(to);
-      logged("move", [from, to]);
+      // A folder without anything in it, which only the fake has.
+      if (rows.size === 0) logged({ op: "move", path: to, oldPath: from, operation });
     },
     async remove(asked) {
-      const p = at(asked);
-      if (!files.delete(p)) return;
-      const change = ++lastId;
-      record(p, null, change);
-      logged("delete", [p], change);
-      // The file's own list goes with it.
-      acls.delete(p);
+      deleted(at(asked));
     },
     async removeFolder(asked) {
       const p = at(asked);
       const all = new Set([...files.keys(), ...links.keys(), ...dirs, ...ids.keys()]);
       if ([...all].filter((k) => k === p || under(k, p)).length > most) throw tooLarge();
-      for (const k of [...files.keys()]) {
-        if (under(k, p)) {
-          files.delete(k);
-          const change = ++lastId;
-          record(k, null, change);
-          logged("delete", [k], change);
-        }
+      const operation = randomUUID();
+      // A file or a link at the path itself isn't a folder: it has no row.
+      const inside = files.has(p) || links.has(p) ? under : at_;
+      for (const k of new Set([...ids.keys(), ...files.keys()].filter((k) => inside(k, p)))) {
+        const op = links.has(k) ? "unlink" : "delete";
+        if (files.has(k)) deleted(k, operation);
+        else logged({ op, operation, fileId: ids.get(k), path: k });
       }
       for (const k of [...links.keys()]) if (under(k, p)) links.delete(k);
       for (const k of [...ids.keys()]) if (k === p || under(k, p)) ids.delete(k);
@@ -360,13 +522,15 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
     },
     // As the real drive: all of it or nothing, and never a file's present version.
     async purge(asked, { before } = {}) {
-      const gone = new Set(past(at(asked), before));
+      const p = at(asked);
+      const gone = new Set(past(p, before));
       if (gone.size > most) throw tooLarge();
       for (const [k, list] of [...versions]) {
         const left = list.filter((v) => !gone.has(v));
         if (left.length > 0) versions.set(k, left);
         else versions.delete(k);
       }
+      logged({ op: "purge", path: p });
     },
     async glob(asked, pattern) {
       if (pattern !== "**") throw invalid("the fake only knows **");
@@ -381,13 +545,18 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
       checkName(asked);
       const p = at(asked);
       if (!entry(target)) throw notFound();
+      const operation = randomUUID();
+      const to = followed(at(target));
+      if (!files.has(to) && !ids.has(to))
+        logged({ op: "policy", operation, fileId: identify(to), path: to });
       links.set(p, target);
-      identify(p);
+      logged({ op: "link", operation, fileId: identify(p), path: p });
       mkdirs(p);
     },
     async unlink(asked) {
       const p = at(asked);
       if (!links.delete(p)) throw notFound();
+      logged({ op: "unlink", fileId: ids.get(p), path: p });
       ids.delete(p);
     },
     async setAcl(path, entries) {
@@ -399,14 +568,22 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
       if (!files.has(p)) dirs.add(p);
       mkdirs(p);
       acls.set(p, entries);
-      return { id: identify(p) };
+      const operation = randomUUID();
+      const isNew = !files.has(p) && !ids.has(p);
+      const id = identify(p);
+      if (isNew) logged({ op: "policy", operation, fileId: id, path: p });
+      logged({ op: "acl", operation, fileId: id, path: p });
+      return { id };
     },
     // As the real drive: a folder that was only made for its list is a folder nobody made again.
     async removeAcl(path) {
       checkName(path);
       const p = followed(at(path));
       if (!acls.delete(p)) return false;
+      const row = { operation: randomUUID(), fileId: identify(p), path: p };
+      logged({ op: "acl", ...row });
       if (!files.has(p) && !anchors.has(p)) {
+        logged({ op: "policy", ...row });
         ids.delete(p);
         dirs.delete(p);
       }
@@ -421,20 +598,76 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
       dirs.add(p);
       mkdirs(p);
       anchors.set(p, h);
-      identify(p);
+      logged({ op: "policy", fileId: identify(p), path: p });
+      // As the real drive: what a file is when its history is turned on is its first version.
+      for (const [k, { id, body, last }] of files)
+        if (under(k, p) && keeps(k) && !versions.get(id)?.length)
+          versions.set(id, [{ ...last, kind: "baseline", saved: last.at, body }]);
     },
-    // A file comes back as it was at `at`; a folder with every file under it that existed then. A link has no history.
-    async restore(asked, when) {
+    // A file comes back as it was then; a folder with what was at each path under it then, and nothing at the other
+    // paths. A link has no history.
+    async restore(asked, moment, { to, overwrite, ifMatch, ifUnchangedSince } = {}) {
+      if (ifMatch !== undefined && ifUnchangedSince !== undefined)
+        throw invalid("give if_match or if_unchanged_since, not both");
       const p = followed(at(asked));
-      const then = (k: string) =>
-        (versions.get(k) ?? []).filter((v) => v.at <= when.getTime()).at(-1);
-      const paths = [...versions.keys()].filter((k) => k === p || under(k, p));
-      const back = paths.flatMap((k) => {
-        const body = then(k)?.body;
-        return body ? [[k, body] as const] : [];
+      const refuseChanged = (path: string, last = newest(path)) => {
+        if (ifUnchangedSince !== undefined && (last?.id ?? 0) > ifUnchangedSince)
+          throw new DriveError(412, "stale", `${path} changed after change ${ifUnchangedSince}`);
+      };
+      noFileAbove(p);
+      const file = fileAt(p, moment);
+      if (file) {
+        const dest = to === undefined ? p : followed(at(to));
+        const cur = files.get(dest);
+        // As the real drive: only a row of the path itself counts, not one of what is below it.
+        refuseChanged(
+          dest,
+          log.findLast((c) => c.path === dest || c.oldPath === dest),
+        );
+        if (ifMatch !== undefined && (!cur || etagOf(cur) !== ifMatch))
+          throw new DriveError(412, "stale", "file changed since it was read");
+        if (!cur && dirExists(dest))
+          throw new DriveError(409, "is_a_directory", "path is a folder");
+        if (cur && cur.id !== file.id && !overwrite) throw alreadyExists();
+        const source = { from: file.version.change };
+        // As the real drive: the same content again is a row of the log, and no version.
+        if (cur?.body.equals(file.body)) {
+          logged({
+            op: "restore",
+            fileId: cur.id,
+            path: dest,
+            hash: hashOf(file.body),
+            restoredFrom: source.from,
+          });
+          return;
+        }
+        // A file that is still somewhere else stays: what is written here is another one.
+        const id = places().has(file.id) ? randomUUID() : file.id;
+        put(dest, Buffer.from(file.body), undefined, { ...source, id });
+        return;
+      }
+      const back = [...versions].flatMap(([id, list]) => {
+        const version = list.findLast((v) =>
+          typeof moment === "number" ? v.change <= moment : v.at <= moment.getTime(),
+        );
+        return version?.body && under(version.path, p)
+          ? [{ id, path: version.path, body: version.body, from: version.change }]
+          : [];
       });
       if (back.length === 0) throw notFound();
-      for (const [k, body] of back) put(k, Buffer.from(body), undefined, "restore");
+      if (to !== undefined || overwrite || ifMatch !== undefined)
+        throw invalid("to, overwrite and if_match are for a file; a folder restore takes none");
+      refuseChanged(p);
+      const operation = randomUUID();
+      const paths = new Set(back.map((b) => b.path));
+      for (const [path, f] of [...files])
+        if (under(path, p) && !paths.has(path) && versions.has(f.id)) deleted(path, operation);
+      // A file at the path is written over. Without one, the file of then comes back, or a new one if that is elsewhere.
+      for (const { id, path, body, from } of back) {
+        if (files.get(path)?.body.equals(body)) continue;
+        const own = places().has(id) ? randomUUID() : id;
+        put(path, Buffer.from(body), undefined, { id: own, from }, operation);
+      }
     },
   };
 
@@ -490,7 +723,7 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
   ) as unknown as Omit<DriveClient, "as" | "within">;
 
   /** Which argument of a call that changes something is the path it changes. */
-  const changes = {
+  const changing = {
     write: 0,
     copy: 1,
     move: 1,
@@ -508,10 +741,10 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
   const calls = (actor: string | undefined): DriveClient => {
     const client = { ...self, as: calls } as DriveClient;
     const wrapped = client as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>;
-    for (const [method, i] of Object.entries(changes))
+    for (const [method, i] of Object.entries(changing))
       wrapped[method] = async (...args) => {
         const fn = (self as unknown as typeof wrapped)[method] as (typeof wrapped)[string];
-        const out = await fn(...args);
+        const out = await acting.run(actor ?? "brownie", () => fn(...args));
         if (actor === undefined) actors.delete(args[i] as string);
         else actors.set(args[i] as string, actor);
         return out;
@@ -561,13 +794,15 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
       lastChange: (p, ops, o) => drive.lastChange(p, ops, o),
       lastChangeId: (p, o) => drive.lastChangeId(p, o),
       glob: (p, pattern) => drive.glob(p, pattern),
-      async read(p) {
+      versions: (p) => drive.versions(p),
+      changes: (p, o) => drive.changes(p, o),
+      async read(p, o) {
         check(p);
-        return drive.read(p);
+        return drive.read(p, o);
       },
-      async readStream(p) {
+      async readStream(p, o) {
         check(p);
-        return drive.readStream(p);
+        return drive.readStream(p, o);
       },
       async write(p, body, o) {
         check(p);
@@ -623,9 +858,10 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
         check(p);
         return drive.setAnchor(p, h);
       },
-      async restore(p, when) {
+      async restore(p, moment, o) {
         check(p);
-        return drive.restore(p, when);
+        if (o?.to !== undefined) check(o.to);
+        return drive.restore(p, moment, o);
       },
       within() {
         throw new Error("already limited");
@@ -664,6 +900,19 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
     acls: () => new Map(acls),
     anchor: (p) => anchors.get(p),
     pastVersions: (p) => past(p).length,
+    saveByRename(p, body, { tmp = `.${randomUUID().slice(0, 8)}.tmp`, by } = {}) {
+      const target = at(p);
+      if (!files.has(target)) throw notFound();
+      const temporary = `${parent(target)}/${tmp}`;
+      acting.run(by ?? "brownie", () => {
+        put(temporary, Buffer.from(body));
+        const operation = randomUUID();
+        put(target, Buffer.from(body), undefined, undefined, operation);
+        deleted(temporary, operation);
+      });
+      if (by === undefined) actors.delete(p);
+      else actors.set(p, by);
+    },
     files: () => new Map([...files].map(([k, v]) => [k, v.body])),
   } as ReturnType<typeof createFakeDrive>;
   return self;

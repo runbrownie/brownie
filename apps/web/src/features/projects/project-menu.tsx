@@ -2,6 +2,7 @@ import {
   Archive,
   ArchiveRestore,
   Copy,
+  FileClock,
   FolderPlus,
   MoreHorizontal,
   PanelRight,
@@ -70,6 +71,7 @@ export function ProjectMenu({
   refresh,
   onToggleDetails,
   onEditDetails,
+  onDeletedFiles,
   archive,
   remove,
 }: {
@@ -84,6 +86,7 @@ export function ProjectMenu({
   /** Given while the header has no room for the Project details toggle: it is here. */
   onToggleDetails: ((from: HTMLElement | null) => void) | undefined;
   onEditDetails?: ((from: HTMLElement | null) => void) | undefined;
+  onDeletedFiles?: (() => void) | undefined;
   /** Everyone has none, nor has a project whose delete has been sent. */
   archive?: ArchiveItem | undefined;
   remove?: DeleteItem | undefined;
@@ -95,7 +98,16 @@ export function ProjectMenu({
   const face = refresh && refreshFace(refresh.refreshing);
   const handoff = useRef<(() => void) | null>(null);
   const adds = narrow && changes?.state.canAdd === true;
-  if (!adds && !refresh && !onToggleDetails && !onEditDetails && !archive && !remove && !folder)
+  if (
+    !adds &&
+    !refresh &&
+    !onToggleDetails &&
+    !onEditDetails &&
+    !onDeletedFiles &&
+    !archive &&
+    !remove &&
+    !folder
+  )
     return null;
   return (
     <>
@@ -104,6 +116,7 @@ export function ProjectMenu({
         <AdaptiveMenuTrigger asChild>
           <Button
             ref={trigger}
+            data-project-menu
             {...(onToggleDetails && OPENS_DETAILS)}
             variant="ghost"
             size="icon"
@@ -175,6 +188,19 @@ export function ProjectMenu({
             <AdaptiveMenuItem onSelect={() => void copy(folder, false)}>
               <Copy aria-hidden="true" />
               Copy folder path
+            </AdaptiveMenuItem>
+          )}
+          {onDeletedFiles && (
+            <AdaptiveMenuItem
+              onSelect={() => {
+                handoff.current = () => {
+                  trigger.current?.focus();
+                  onDeletedFiles();
+                };
+              }}
+            >
+              <FileClock aria-hidden="true" />
+              Deleted files…
             </AdaptiveMenuItem>
           )}
           {archive && (

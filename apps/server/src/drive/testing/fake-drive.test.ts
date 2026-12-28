@@ -1,5 +1,5 @@
 import { Readable } from "node:stream";
-import { describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { DRIVE_TOO_LARGE, type DriveClient, DriveError } from "../client.ts";
 import { driveContract } from "./drive-contract.ts";
 import { createFakeDrive } from "./fake-drive.ts";
@@ -118,6 +118,93 @@ describe("the fake's inspection helpers", () => {
     expect(drive.acl("/t/team")).toEqual([{ principal: "group:g", write: false }]);
     expect(drive.anchor("/t/team")).toBe("off");
     expect([...drive.files().keys()]).toEqual(["/t/team/a"]);
+  });
+});
+
+describe("the fake's saves and the clock", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const file = "/t/p/a.md";
+  const setup = async () => {
+    const drive = createFakeDrive();
+    await drive.setAnchor("/t", "on");
+    vi.setSystemTime("2026-01-01T10:00:00.000Z");
+    await drive.write(file, Buffer.from("new file"));
+    const saveAt = async (time: string, body: string) => {
+      vi.setSystemTime(`2026-01-01T${time}Z`);
+      await drive.write(file, Buffer.from(body));
+    };
+    const saves = async () =>
+      (await drive.versions(file))?.filter((v) => v.kind === "save").map((v) => v.at);
+    return { drive, saveAt, saves };
+  };
+
+  test("two saves more than a minute apart make two versions", async () => {
+    const { saveAt, saves } = await setup();
+    await saveAt("10:00:10", "one");
+    await saveAt("10:01:11", "two");
+    expect(await saves()).toHaveLength(2);
+  });
+
+  test("saves in one clock minute make one version, with the last one's time", async () => {
+    const { saveAt, saves } = await setup();
+    await saveAt("10:00:00.500", "one");
+    await saveAt("10:00:59.500", "two");
+    expect(await saves()).toEqual(["2026-01-01T10:00:59.500Z"]);
+  });
+
+  test("saves a second apart in two clock minutes make two versions", async () => {
+    const { saveAt, saves } = await setup();
+    await saveAt("10:00:59.500", "one");
+    await saveAt("10:01:00.500", "two");
+    expect(await saves()).toHaveLength(2);
+  });
+
+  test("a version takes saves for as long as each is in the minute of the one before", async () => {
+    const { drive, saveAt, saves } = await setup();
+    await saveAt("10:01:11", "one");
+    await saveAt("10:01:51", "two");
+    drive.saveByRename(file, Buffer.from("three"));
+    expect(await saves()).toEqual(["2026-01-01T10:01:51.000Z"]);
+  });
+});
+
+describe("the fake's save by rename", () => {
+  test("writes on the file, which keeps its earlier versions", async () => {
+    const drive = createFakeDrive();
+    await drive.setAnchor("/t", "on");
+    const file = "/t/p/a.md";
+    await drive.write(file, Buffer.from("old"));
+    const { id } = (await drive.stat(file)) ?? {};
+    const mark = (await drive.lastChangeId("/t")) as number;
+
+    drive.saveByRename(file, Buffer.from("new"), { tmp: "f.tmp" });
+
+    const [created, written, deleted, ...more] = (
+      await drive.changes("/t", { recursive: true })
+    ).changes
+      .filter((c) => c.id > mark)
+      .reverse();
+    expect(more).toEqual([]);
+    expect(created).toMatchObject({ op: "create", path: "/t/p/f.tmp" });
+    expect(written).toMatchObject({ op: "write", path: file, fileId: id });
+    expect(deleted).toMatchObject({ op: "delete", path: "/t/p/f.tmp", fileId: created?.fileId });
+    expect(written?.operation).toBe(deleted?.operation);
+    expect(written?.operation).not.toBe(created?.operation);
+    expect(written?.hash).toEqual(expect.any(String));
+    expect([created?.hash, deleted?.hash]).toEqual([written?.hash, written?.hash]);
+
+    expect((await drive.stat(file))?.id).toBe(id);
+    expect(await drive.stat("/t/p/f.tmp")).toBeUndefined();
+    const versions = (await drive.versions(file)) ?? [];
+    expect(versions.map((v) => v.kind)).toEqual(["save", "create"]);
+    expect((await drive.read(file))?.body.toString()).toBe("new");
+    expect((await drive.read(file, { at: versions.at(-1)?.id }))?.body.toString()).toBe("old");
   });
 });
 

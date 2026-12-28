@@ -11,6 +11,8 @@ import {
   projectClosed,
   RefusedChange,
 } from "@/features/files/files-unavailable";
+import { readAgain } from "@/features/files/history-api";
+import { useHistoryView } from "@/features/files/history-view";
 import { MAX_UPLOAD_BYTES, NAME_REFUSED, TOO_LARGE } from "@/features/files/messages";
 import { joinPath, nameOf, parentOf, segmentsOf } from "@/features/files/paths";
 import { useFileRoot } from "@/features/files/root";
@@ -95,6 +97,7 @@ export function ChangesProvider({
   const changes = root.changes;
   const qc = useQueryClient();
   const navigate = useNavigate();
+  const { view } = useHistoryView();
   const picker = useRef<HTMLInputElement>(null);
   const ids = useRef(0);
   const batches = useRef(0);
@@ -103,7 +106,7 @@ export function ChangesProvider({
   const nameFocus = useRef<"asked" | "held" | null>(null);
   if (!changes) return children;
 
-  const refresh = () => qc.invalidateQueries({ queryKey: root.key });
+  const refresh = () => readAgain(qc, root.key).read;
   /** The error when none of the files can be changed for now. The page then looks again, so it says so too. */
   const refusal = (e: unknown): ApiError | undefined => {
     void lookAgain(qc, root, e, [...root.key, "file"]);
@@ -115,7 +118,7 @@ export function ChangesProvider({
   const find = (id: number) => pending.find((x) => x.id === id);
   // Upload's rows and New folder's row live in the folder's listing: with a file open, the pane shows that folder.
   const showFolder = () => {
-    if (openPath !== folder) void navigate(root.href(folder));
+    if (openPath !== folder || view === "deleted") void navigate(root.href(folder));
   };
 
   /** One try at `name` in the row's folder. */
