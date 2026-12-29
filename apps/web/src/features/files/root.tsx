@@ -1,4 +1,14 @@
-import type { DeletedFile, FolderListing, OpenFile, SavedFile } from "@brownie/shared";
+import type {
+  DeletedEntry,
+  DeletedFile,
+  DeletedFiles,
+  FileVersion,
+  FolderListing,
+  OpenFile,
+  Restored,
+  RestoredVersion,
+  SavedFile,
+} from "@brownie/shared";
 import type { QueryClient } from "@tanstack/react-query";
 import type { LinkOptions } from "@tanstack/react-router";
 import { createContext, type ReactNode, useContext } from "react";
@@ -15,6 +25,22 @@ export interface RootChanges {
   /** Deletes at once. A file or folder answers with what Undo needs; a link has no undo (`null`). */
   remove(path: string): Promise<DeletedFile>;
   undo(path: string, at: string): Promise<void>;
+}
+
+/** A file's earlier versions and the deleted files: only a project or Everyone has them. */
+export interface FileHistory {
+  /** Newest first; the first is the file as it is. */
+  versions(path: string): Promise<FileVersion[]>;
+  openVersion(path: string, id: number): Promise<OpenFile>;
+  /** As `rawPath`, of a version. */
+  rawVersionPath(path: string, id: number, download?: boolean): string;
+  restoreVersion(path: string, id: number): Promise<RestoredVersion>;
+  /** `next`: what the answer before gave, to look further back. */
+  deleted(next?: string): Promise<DeletedFiles>;
+  /** Sends the row's path, kind and id. */
+  restoreDeleted(row: DeletedEntry): Promise<Restored>;
+  /** Why nothing can be restored now: the project is archived. */
+  held?: string;
 }
 
 /** What a file browser reads and links to: the workspace is one, a skill's files another. */
@@ -44,6 +70,8 @@ export interface FileRoot {
   readOnly?: "archived";
   /** Present: the browser offers Upload, New folder and Delete. */
   changes?: RootChanges;
+  /** Present: the browser offers History. */
+  history?: FileHistory;
   /** Present: text is editable (SaveBar, DiskNote, leave guard). Absent: a viewer. */
   save?(path: string, content: string, baseHash: string | null): Promise<SavedFile>;
 }

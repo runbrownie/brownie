@@ -26,6 +26,7 @@ export * from "./delete-requests.ts";
 export * from "./docker-config.ts";
 export * from "./env-names.ts";
 export * from "./events.ts";
+export * from "./file-history.ts";
 export * from "./files.ts";
 export * from "./form-requests.ts";
 export * from "./handle.ts";

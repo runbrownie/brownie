@@ -10,6 +10,7 @@ import { DiskNote } from "@/features/files/disk-note";
 import { FileStrip } from "@/features/files/file-strip";
 import { filesUnavailable, UnavailableNotice } from "@/features/files/files-unavailable";
 import { ArchivedNote, EveryoneNote, NO_CHANGES_ID } from "@/features/files/generated-note";
+import type { HistorySearch } from "@/features/files/history-view";
 import { isMarkdownPath, MarkdownFile } from "@/features/files/markdown-file";
 import { Pane } from "@/features/files/pane";
 import { PathStrip } from "@/features/files/path-strip";
@@ -62,7 +63,12 @@ export function EditableTextFile({
   // disk's line endings mid-edit must not change how the untouched lines are read back.
   const lineSeparator = lineEndingOf(d.draft.saved);
   useBlocker({
-    shouldBlockFn: () => d.dirty && !window.confirm(CONFIG_PAGE_COPY.leaveConfirm),
+    // A change of the address's search alone keeps this editor, except to the deleted files, which take its place.
+    shouldBlockFn: ({ current, next }) =>
+      d.dirty &&
+      (current.pathname !== next.pathname ||
+        (root.history !== undefined && (next.search as HistorySearch).view === "deleted")) &&
+      !window.confirm(CONFIG_PAGE_COPY.leaveConfirm),
     enableBeforeUnload: () => d.dirty,
   });
   // Undo's button unmounts with its own click: once the text is back, focus goes to the editor.
@@ -110,6 +116,8 @@ export function EditableTextFile({
         {...(shut ? {} : { download: root.rawPath(path, true) })}
         runsCode={file.executable === true}
         actions={actions}
+        unsaved={d.dirty}
+        noHistory={shut || query.data?.readOnly !== undefined}
       />
       {/* From the disk's answer, not the held text: the path can turn into a link while edits are held. */}
       {query.data?.readOnly === "link" && (

@@ -15,7 +15,7 @@ export function driveInFolder(drive: DriveClient, root: string): DriveClient {
   });
   return {
     as: (principalId) => driveInFolder(drive.as(principalId), root),
-    // `stat`, `list`, `lastChange`, `lastChangeId` and `glob` stay this client's own.
+    // `stat`, `list`, `lastChange`, `lastChangeId`, `glob`, `versions` and `changes` stay this client's own.
     within(folders) {
       return {
         ...driveInFolder(drive.within(folders.map(to)), root),
@@ -24,6 +24,8 @@ export function driveInFolder(drive: DriveClient, root: string): DriveClient {
         lastChange: (p, ops, o) => this.lastChange(p, ops, o),
         lastChangeId: (p, o) => this.lastChangeId(p, o),
         glob: (p, pattern) => this.glob(p, pattern),
+        versions: (p) => this.versions(p),
+        changes: (p, o) => this.changes(p, o),
       };
     },
     async stat(p) {
@@ -43,8 +45,19 @@ export function driveInFolder(drive: DriveClient, root: string): DriveClient {
       const { paths, complete } = await drive.glob(to(p), pattern);
       return { paths: paths.map(back), complete };
     },
-    read: (p) => drive.read(to(p)),
-    readStream: (p) => drive.readStream(to(p)),
+    async versions(p) {
+      return (await drive.versions(to(p)))?.map((v) => ({ ...v, path: back(v.path) }));
+    },
+    async changes(p, o) {
+      const { changes, ...page } = await drive.changes(to(p), o);
+      const seen = (path: string | null) => (path === null ? null : back(path));
+      return {
+        ...page,
+        changes: changes.map((c) => ({ ...c, path: seen(c.path), oldPath: seen(c.oldPath) })),
+      };
+    },
+    read: (p, o) => drive.read(to(p), o),
+    readStream: (p, o) => drive.readStream(to(p), o),
     write: (p, body, o) => drive.write(to(p), body, o),
     copy: (a, b, o) => drive.copy(to(a), to(b), o),
     move: (a, b, o) => drive.move(to(a), to(b), o),
@@ -56,6 +69,6 @@ export function driveInFolder(drive: DriveClient, root: string): DriveClient {
     setAcl: (p, entries) => drive.setAcl(to(p), entries),
     removeAcl: (p) => drive.removeAcl(to(p)),
     setAnchor: (p, history) => drive.setAnchor(to(p), history),
-    restore: (p, at) => drive.restore(to(p), at),
+    restore: (p, at, o) => drive.restore(to(p), at, o?.to ? { ...o, to: to(o.to) } : o),
   };
 }

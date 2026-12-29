@@ -1,23 +1,31 @@
 import { schema } from "@brownie/db";
 import {
   deletedFileSchema,
+  deletedFilesSchema,
+  fileVersionsSchema,
   folderListingSchema,
   lastChangesSchema,
   MAX_TEXT_BYTES,
   newFolderSchema,
   openFileSchema,
+  restoreDeletedSchema,
+  restoredSchema,
+  restoredVersionSchema,
+  restoreVersionSchema,
   savedFileSchema,
   undoDeleteSchema,
   uploadedFileSchema,
 } from "@brownie/shared";
-import type { FastifyRequest } from "fastify";
+import { inArray } from "drizzle-orm";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
 import { signedInUser } from "../auth/scope.ts";
 import { DRIVE_TOO_LARGE, type DriveClient } from "../drive/client.ts";
 import { EVERYONE, projectFolder } from "../drive/layout.ts";
 import { ApiError } from "../errors.ts";
-import { DriveFiles, type FileRootSpec, parseDrivePath } from "../files/drive-files.ts";
+import { DriveFiles, parseDrivePath, type RawFile } from "../files/drive-files.ts";
+import { FolderHistory, type SharedRoot } from "../files/folder-history.ts";
 import { asciiFileName, servedFileHeaders } from "../http/served-file.ts";
 import { lastChanges } from "../projects/last-changes.ts";
 import { projectArchived } from "../projects/project-errors.ts";
@@ -30,6 +38,11 @@ const EVERYONE_ID = "everyone";
 
 const idParams = z.object({ id: z.string() });
 const fileParams = idParams.extend({ "*": z.string().default("") });
+/** The drive's number of a change, in a URL. */
+const changeId = z
+  .string()
+  .regex(/^\d{1,15}$/)
+  .transform(Number);
 
 /**
  * The files of a project, or of Everyone (`everyone` as the id). Any signed-in human browses and changes them, as they do
@@ -43,7 +56,7 @@ export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> 
 ) => {
   const { drive } = app.library;
   /** The folder with its id as stored now, read for each request: the job that puts a folder back can store another. */
-  const root = async (id: string, to: "read" | "change"): Promise<FileRootSpec> => {
+  const root = async (id: string, to: "read" | "change"): Promise<SharedRoot> => {
     if (id !== EVERYONE_ID) {
       const project = await app.projects.folder(id);
       if (to === "change" && project.archived) throw projectArchived();
@@ -54,27 +67,54 @@ export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> 
       .from(schema.teamSettings);
     return shared(id, EVERYONE, row?.folderId ?? null);
   };
-  const shared = (id: string, path: string, folderId: string | null): FileRootSpec => ({
+  const shared = (id: string, path: string, folderId: string | null): SharedRoot => ({
     kind: "shared",
     path,
     folderId,
     blocked: () => app.acl.blocked(id),
     away: () => app.acl.putBack(id),
   });
-  /** The files at the request's id, changed as the signed-in person. */
-  const filesOf = async (req: FastifyRequest<{ Params: { id: string } }>, to: "read" | "change") =>
-    new DriveFiles(drive, await root(req.params.id, to), drive.as(signedInUser(req).id), looker);
+  const refs = async (ids: string[]) => {
+    const { id, ref } = schema.principals;
+    const rows = await app.db.select({ id, ref }).from(schema.principals).where(inArray(id, ids));
+    return new Map(rows.map((r) => [r.id, r.ref]));
+  };
+  type Folder = { files: DriveFiles; history: FolderHistory };
+  /** The folder at the request's id, changed as the signed-in person. */
+  const folderOf = async (
+    req: FastifyRequest<{ Params: { id: string } }>,
+    to: "read" | "change",
+  ): Promise<Folder> => {
+    const spec = await root(req.params.id, to);
+    const writer = drive.as(signedInUser(req).id);
+    return {
+      files: new DriveFiles(drive, spec, writer, looker),
+      history: new FolderHistory({ drive, root: spec, writer, looker, refs, log: req.log }),
+    };
+  };
   /**
    * Every change of the files goes through here. A project's is counted from before the project is read, so it is either
    * counted before an archive is saved, or sees the archive (`ProjectWrites`).
    */
   const changing = <T>(
     req: FastifyRequest<{ Params: { id: string } }>,
-    change: (files: DriveFiles) => Promise<T>,
+    change: (folder: Folder) => Promise<T>,
   ): Promise<T> => {
-    const run = async () => change(await filesOf(req, "change"));
+    const run = async () => change(await folderOf(req, "change"));
     const { id } = req.params;
     return id === EVERYONE_ID ? run() : app.projectWrites.during(id, run);
+  };
+
+  const sendRaw = (reply: FastifyReply, file: RawFile, download?: string) => {
+    const image = download === "1" ? undefined : file.image;
+    return servedFileHeaders(reply, {
+      mime: image ?? FILE_MIME,
+      type: image ? "inline" : "attachment",
+      asciiName: asciiFileName(file.name),
+      originalName: file.name,
+    })
+      .header("content-length", file.size)
+      .send(file.stream ?? Buffer.alloc(0));
   };
 
   app.get(
@@ -116,19 +156,10 @@ export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> 
       },
       async (req, reply) => {
         const segments = parseDrivePath(req.params["*"]);
-        const files = await filesOf(req, "read");
+        const { files } = await folderOf(req, "read");
         if (req.query.as === "list") return folderListingSchema.parse(await files.list(segments));
         if (req.query.as === "file") return openFileSchema.parse(await files.open(segments));
-        const file = await files.raw(segments);
-        const image = req.query.download === "1" ? undefined : file.image;
-        return servedFileHeaders(reply, {
-          mime: image ?? FILE_MIME,
-          type: image ? "inline" : "attachment",
-          asciiName: asciiFileName(file.name),
-          originalName: file.name,
-        })
-          .header("content-length", file.size)
-          .send(file.stream ?? Buffer.alloc(0));
+        return sendRaw(reply, await files.raw(segments), req.query.download);
       },
     );
 
@@ -162,7 +193,7 @@ export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> 
         if (!Buffer.isBuffer(content))
           throw new ApiError(415, "unsupported_media_type", "Send the file as text/plain.");
         return savedFileSchema.parse(
-          await changing(req, (files) =>
+          await changing(req, ({ files }) =>
             files.save(segments, content, ifMatch === "none" ? null : ifMatch),
           ),
         );
@@ -179,7 +210,7 @@ export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> 
         throw new ApiError(413, "too_large", DRIVE_TOO_LARGE);
       }
       try {
-        const out = await changing(req, (files) =>
+        const out = await changing(req, ({ files }) =>
           files.upload(segments, bodyStream(req.raw), { replace: req.query.replace === "1" }),
         );
         return reply.code(201).send(uploadedFileSchema.parse(out));
@@ -200,7 +231,7 @@ export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> 
     { schema: { params: idParams, body: newFolderSchema } },
     async (req, reply) => {
       const segments = parseDrivePath(req.body.path);
-      const out = await changing(req, (files) => files.mkdir(segments));
+      const out = await changing(req, ({ files }) => files.mkdir(segments));
       return reply.code(201).send(out);
     },
   );
@@ -208,7 +239,7 @@ export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> 
   /** Deletes at once; the answer carries what the undo needs, or no undo for a link. */
   app.delete("/api/projects/:id/files/*", { schema: { params: fileParams } }, async (req) => {
     const segments = parseDrivePath(req.params["*"]);
-    const { undo } = await changing(req, (files) => files.remove(segments));
+    const { undo } = await changing(req, ({ files }) => files.remove(segments));
     return deletedFileSchema.parse({
       undo: undo && { at: undo.at.toISOString(), undoUntil: undo.undoUntil.toISOString() },
     });
@@ -219,8 +250,66 @@ export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> 
     { schema: { params: idParams, body: undoDeleteSchema } },
     async (req, reply) => {
       const segments = parseDrivePath(req.body.path);
-      await changing(req, (files) => files.undoRemove(segments, new Date(req.body.at)));
+      await changing(req, ({ files }) => files.undoRemove(segments, new Date(req.body.at)));
       return reply.code(204).send();
+    },
+  );
+
+  /** A file's versions; with `version`, that one as the browser shows it (`as=file`, the default) or its bytes. */
+  app.get(
+    "/api/projects/:id/versions/*",
+    {
+      exposeHeadRoute: false,
+      schema: {
+        params: fileParams,
+        querystring: z.object({
+          version: changeId.optional(),
+          as: z.enum(["file", "raw"]).default("file"),
+          download: z.string().optional(),
+        }),
+      },
+    },
+    async (req, reply) => {
+      const segments = parseDrivePath(req.params["*"]);
+      const { version, as, download } = req.query;
+      const { history } = await folderOf(req, "read");
+      if (version === undefined)
+        return fileVersionsSchema.parse({ versions: await history.versions(segments) });
+      if (as === "file") return openFileSchema.parse(await history.openVersion(segments, version));
+      return sendRaw(reply, await history.rawVersion(segments, version), download);
+    },
+  );
+
+  app.post(
+    "/api/projects/:id/versions/restore",
+    { schema: { params: idParams, body: restoreVersionSchema } },
+    async (req) => {
+      const segments = parseDrivePath(req.body.path);
+      return restoredVersionSchema.parse(
+        await changing(req, ({ history }) => history.restoreVersion(segments, req.body.version)),
+      );
+    },
+  );
+
+  /** The files that were deleted and aren't there now. `before`: the `next` of the answer to go on from. */
+  app.get(
+    "/api/projects/:id/deleted",
+    { schema: { params: idParams, querystring: z.object({ before: changeId.optional() }) } },
+    async (req) => {
+      const { history } = await folderOf(req, "read");
+      return deletedFilesSchema.parse(await history.deleted(req.query.before));
+    },
+  );
+
+  /** A file, or every file of a folder that isn't there now, as it was before it was deleted. */
+  app.post(
+    "/api/projects/:id/deleted/restore",
+    { schema: { params: idParams, body: restoreDeletedSchema } },
+    async (req) => {
+      const segments = parseDrivePath(req.body.path);
+      return restoredSchema.parse(
+        await changing(req, ({ history }) => history.restoreDeleted(segments, req.body)),
+      );
     },
   );
 };

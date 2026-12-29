@@ -3,6 +3,7 @@ import { PageHeader } from "@/components/page-header";
 import { visibleControls } from "@/components/untrusted-text";
 import { FileActions } from "@/features/files/file-actions";
 import { FileBrowser } from "@/features/files/file-browser";
+import { DELETED_FROM_MENU, useOpenDeleted } from "@/features/files/history-view";
 import { nameOf } from "@/features/files/paths";
 import { HeaderRefresh, useRefresh } from "@/features/files/refresh-button";
 import { FileRootProvider } from "@/features/files/root";
@@ -156,6 +157,7 @@ function ProjectHeader({
 }) {
   // Held here, so a refresh on its way shows wherever Refresh is.
   const refresh = useRefresh();
+  const openDeleted = useOpenDeleted();
   return (
     <PageHeader
       headerRef={headerRef}
@@ -179,6 +181,7 @@ function ProjectHeader({
               refresh={tiny && filesShown ? refresh : undefined}
               onToggleDetails={small ? details?.toggle : undefined}
               onEditDetails={onEditDetails}
+              onDeletedFiles={filesShown ? () => openDeleted(path, DELETED_FROM_MENU) : undefined}
               archive={archive}
               remove={remove}
             />

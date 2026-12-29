@@ -7,6 +7,7 @@ import {
 } from "@brownie/shared";
 import { z } from "zod";
 import { visibleControls } from "@/components/untrusted-text";
+import { projectHistory } from "@/features/files/history-api";
 import { segmentsOf } from "@/features/files/paths";
 import type { EditableRoot } from "@/features/files/root";
 import { uploadFile } from "@/features/files/upload";
@@ -49,6 +50,7 @@ export function projectRoot({
     pinned: false,
     ...(archived ? { readOnly: "archived" as const } : {}),
     textCap: MAX_TEXT_BYTES,
+    history: projectHistory(api, archived),
     save: (path, content, baseHash) =>
       apiFetch(`${at(path)}?ifMatch=${baseHash ?? "none"}`, {
         method: "PUT",

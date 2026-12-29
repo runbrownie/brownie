@@ -239,7 +239,7 @@ The file pages never show `.brownie`, and refuse it as a name at the top of a pr
 - A request that finds the folder away from its place queues the project's list job, which puts it back.
 - **A failed removal** shows in the agent's row, crimson with the alert icon, and wraps. Without a row it is a toast that stays until closed. A long folder name breaks anywhere, so a phone never scrolls sideways.
 - **While a project is blocked,** the details panel says above the agents: "The folder shared/brownie needs repair on the drive. Until then, these agents may not have access." The Projects list shows nothing about either state.
-- The words "Your files are safe" and "restore" never appear here, but for a failed Undo of a delete: "Couldn't restore plan.md." and the reason.
+- The words "Your files are safe" and "restore" never appear here, but for a failed Undo of a delete ("Couldn't restore plan.md." and the reason) and a failed restore from History or Deleted files (what wasn't restored and why).
 
 **A new project without some of its agents** (CPO): its page opens with a toast that stays until closed, in the words of §5; "Project details" opens the panel.
 
@@ -327,7 +327,7 @@ The file count leaves out `.brownie`, and a delete removes it with the folder. A
 
 ## 8. PR 6: earlier versions and deleted files
 
-**A file's history** is the version list of the file now at the path. mindmount follows renames, merges saves and drops expired versions. A file that a program saves by renaming a new one over it keeps its id, its versions and its own list, and the change log has one `write` for it (tested through agents' mounts on mindmount 0.0.2-rc.1).
+**A file's history** is the version list of the file now at the path. mindmount follows renames, merges saves and drops expired versions. A file that a program saves by renaming a new one over it keeps its id, its versions and its own list, and the change log has one `write` for it (tested through agents' mounts on mindmount 0.0.2-rc.1). Only versions from while the file was in this folder are listed (TL).
 
 **The cutoff.** A new project may reuse a deleted one's folder name. Both lists and every restore ignore everything up to the newest `purge` row on the folder's own path. One function owns this rule (P). Tests check that a reused name shows nothing of the old project in Deleted files, in a file's versions or after a late upload, file names included (CPO, CTO). *For Or: the alternative is never reusing a folder name.*
 
@@ -337,10 +337,14 @@ Deleted files never lists `.brownie`, also when a whole folder was deleted. It a
 
 Restoring is refused while the files can't be reached or the project is blocked (§6.1).
 
-**Deleted files** come from the log's deletes within 30 days and after the cutoff, without paths that exist now and without the temporary file of a save (a program writes one beside the file, then renames it over).
+**Deleted files** come from the log's deletes within 30 days and after the cutoff, without files that exist now, wherever they are, and without the temporary file of a save (a program writes one beside the file, then renames it over).
+- **A deleted file is listed also when a new file or a folder has its name now** (TL, CPO). It isn't listed if its content is the same as that of the file there now, so a build that writes the same files again adds no rows. While a link has its name, it isn't listed.
+- **One row for each path:** the newest delete, or the newest whose content differs from the file there now.
+- **`.git`:** what was deleted in a `.git` folder that is there isn't listed (CPO). A deleted folder with a `.git` in it is listed, and comes back whole.
+- **A file's row carries the id of its delete,** and Restore sends it. Exactly that file is restored, so pressing twice never brings another one of the same name. A folder's row carries the id of its newest delete: what was deleted later doesn't come back with it (TL).
 - **A folder is one row:** deletes are grouped by the highest folder that no longer exists. The row shows the latest delete's time and who.
 - **Restoring a folder** restores each of its files as it was just before its own delete, since they may have gone at different times.
-- **A taken name** is restored beside it as "plan (restored).md".
+- **A taken name** is restored beside it as "plan (restored).md". A folder whose name a file or a link has is refused until that one is deleted: "Couldn't restore that folder. A file or a link has its name now. Delete that first, then try again."
 - **Long logs.** Such a temporary file adds its own delete to the log, so a cap on log rows could hide a real one. The server reads up to 50,000 log rows at a time, newest first, and returns mindmount's cursor when there is more.
   - Until the list covers all 30 days, it ends with "Showing files deleted since 14 Dec." and a ghost button **Look further back**, in place of "Deleted files are kept for 30 days." The date is how far back the view really got. A search with no match says "No matches since 14 Dec." (CPO).
   - While it looks: "Looking…" with a spinner, and the list stays usable. The first load keeps the skeleton. A batch with nothing in it still moves the date back. If it fails: "Couldn't look further back. Try again.", with the list and date unchanged (CPO).

@@ -1,5 +1,5 @@
 import { ApiError } from "@brownie/shared";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createElement, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import type { SaveBarOutcome } from "@/components/save-bar";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,7 @@ import {
   projectClosed,
   RefusedChange,
 } from "@/features/files/files-unavailable";
+import { restoresQuery } from "@/features/files/history-api";
 import {
   PROJECT_WAS_ARCHIVED,
   PROJECT_WAS_DELETED,
@@ -36,6 +37,8 @@ type State = {
   path: string;
   /** Counts the starts of this state: a request that began under another one is stale when it ends. */
   generation: number;
+  /** The restores of this file that the draft has seen. */
+  restores: number;
   /** False until a text has been seen to seed the draft with. */
   seeded: boolean;
   draft: Draft;
@@ -73,9 +76,11 @@ export function useFileDraft(
   away: boolean,
 ) {
   const qc = useQueryClient();
+  const restores = useQuery(restoresQuery(root, path)).data;
   const seed = (generation: number): State => ({
     path,
     generation,
+    restores,
     seeded: file !== undefined,
     draft: {
       content: file?.content ?? "",
@@ -93,10 +98,17 @@ export function useFileDraft(
   // A text without edits isn't kept while the files are away and the page has let go of it.
   const dropped =
     away && file === undefined && kept.seeded && kept.draft.content === kept.draft.saved;
-  // Another path, or the first text of this one: the state starts from it.
-  const restart = kept.path !== path || dropped || (!kept.seeded && file !== undefined);
-  const s = restart ? seed(kept.generation + 1) : kept;
-  if (restart) setS(s);
+  const restored = kept.restores !== restores;
+  // Another path, the first text of this one, or a restore under a text without edits and with nothing for Undo to
+  // bring back: the state starts from it.
+  const restart =
+    kept.path !== path ||
+    dropped ||
+    (!kept.seeded && file !== undefined) ||
+    (restored && kept.draft.content === kept.draft.saved && kept.undo === undefined);
+  // Edits, and text that Undo holds, outlast a restore: the disk's note says the file changed.
+  const s = restart ? seed(kept.generation + 1) : restored ? { ...kept, restores } : kept;
+  if (restart || restored) setS(s);
   // The latest state, for handlers that run after a request. Written in render (not in an effect) on purpose:
   // a handler can fire before any effect of the commit that restarted the state, and must see the new one.
   const latest = useRef(s);

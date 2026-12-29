@@ -147,6 +147,148 @@ describe("httpDriveClient with an injected fetch", () => {
     await expect(drive.purge("/d/theirs")).rejects.toMatchObject({ status: 403 });
   });
 
+  /** A drive that answers each call with the next of `answers`, and keeps what was asked. */
+  const scripted = (...answers: (() => Response)[]) => {
+    const sent: { url: string; body?: unknown }[] = [];
+    const drive = httpDriveClient({
+      url: "http://drive",
+      token: async () => "t",
+      fetch: async (input, init) => {
+        sent.push({
+          url: String(input),
+          ...(init?.body ? { body: JSON.parse(`${init.body}`) } : {}),
+        });
+        return (answers[sent.length - 1] as () => Response)();
+      },
+    });
+    return { drive, sent };
+  };
+  const version = (change_id: number, more: object = {}) => ({
+    change_id,
+    kind: "save",
+    op: "write",
+    path: "/d/a",
+    actor: "u1",
+    principal: "u1",
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T02:00:30.123456+02:00",
+    size_bytes: 3,
+    has_content: true,
+    content_hash: "h",
+    ...more,
+  });
+
+  test("versions follows next_cursor, and gives each the time of its last save", async () => {
+    const deleted = { kind: "delete", size_bytes: null, has_content: false, content_hash: null };
+    const { drive, sent } = scripted(
+      () => jsonRes({ node_id: "n", versions: [version(9, deleted)], next_cursor: 9 }),
+      () => jsonRes({ node_id: "n", versions: [version(4)], next_cursor: null }),
+    );
+    const at = "2026-01-01T00:00:30.123Z";
+    const rest = { path: "/d/a", actor: "u1", at };
+    expect(await drive.versions("/d/a")).toEqual([
+      { ...rest, id: 9, kind: "delete", size: null, hash: null, hasContent: false },
+      { ...rest, id: 4, kind: "save", size: 3, hash: "h", hasContent: true },
+    ]);
+    expect(sent.map((s) => s.url)).toEqual([
+      "http://drive/v1/versions?path=%2Fd%2Fa",
+      "http://drive/v1/versions?path=%2Fd%2Fa&cursor=9",
+    ]);
+  });
+
+  test.each([
+    [404, "not_found"],
+    [409, "is_a_directory"],
+  ])("versions where no file is (%i %s) is undefined", async (status, code) => {
+    const { drive } = scripted(() => jsonRes({ code, message: "no" }, status));
+    expect(await drive.versions("/d/a")).toBeUndefined();
+  });
+
+  test("any other refusal of versions rejects", async () => {
+    const { drive } = scripted(() => jsonRes({ code: "forbidden", message: "no" }, 403));
+    await expect(drive.versions("/d/a")).rejects.toMatchObject({ status: 403 });
+  });
+
+  test("changes asks for one page of 1,000 rows, and says where the next begins, also after an empty one", async () => {
+    const row = {
+      id: 12,
+      op: "restore",
+      operation_id: "o1",
+      node_id: "n1",
+      path: "/d/a",
+      old_path: null,
+      content_hash: "h",
+      context: { source_change_id: 4, source_node_id: "n1" },
+      actor: "u1",
+      principal: "u1",
+      redacted: false,
+      created_at: "2026-01-01T00:00:00.123456Z",
+    };
+    const bare = { ...row, id: 11, op: "move", path: null, old_path: "/d/b", content_hash: null };
+    const { drive, sent } = scripted(
+      () => jsonRes({ changes: [], next_cursor: 40 }),
+      () => jsonRes({ changes: [row, { ...bare, context: null }], next_cursor: null }),
+    );
+    expect(await drive.changes("/d")).toEqual({ changes: [], next: 40 });
+    const since = new Date("2026-01-01T00:00:00Z");
+    const shared = { operation: "o1", fileId: "n1", actor: "u1", at: "2026-01-01T00:00:00.123Z" };
+    expect(await drive.changes("/d", { recursive: true, op: "delete", since, cursor: 40 })).toEqual(
+      {
+        changes: [
+          {
+            ...shared,
+            id: 12,
+            op: "restore",
+            path: "/d/a",
+            oldPath: null,
+            hash: "h",
+            restoredFrom: 4,
+          },
+          {
+            ...shared,
+            id: 11,
+            op: "move",
+            path: null,
+            oldPath: "/d/b",
+            hash: null,
+            restoredFrom: null,
+          },
+        ],
+      },
+    );
+    expect(sent.map((s) => s.url)).toEqual([
+      "http://drive/v1/changes?path=%2Fd&limit=1000",
+      "http://drive/v1/changes?path=%2Fd&limit=1000&recursive=true&op=delete&since=2026-01-01T00%3A00%3A00.000Z&cursor=40",
+    ]);
+  });
+
+  test("a read at a change asks for it, and one where no file was then is undefined", async () => {
+    const { drive, sent } = scripted(
+      () => new Response("old"),
+      () => jsonRes({ code: "not_found", message: "no history" }, 404),
+    );
+    expect((await drive.read("/d/a", { at: 7 }))?.body.toString()).toBe("old");
+    expect(await drive.readStream("/d/a", { at: 7 })).toBeUndefined();
+    expect(sent.map((s) => s.url)).toEqual([
+      "http://drive/v1/files/d/a?at=7",
+      "http://drive/v1/files/d/a?at=7",
+    ]);
+  });
+
+  test("a restore sends the moment or the change, where to, and what it is refused on", async () => {
+    const { drive, sent } = scripted(...Array.from({ length: 4 }, () => () => jsonRes({})));
+    await drive.restore("/d/a", new Date("2026-01-01T00:00:00Z"));
+    await drive.restore("/d/a", 7, { to: "/d/b", overwrite: true });
+    await drive.restore("/d/a", 7, { overwrite: true, ifMatch: '"n:2"' });
+    await drive.restore("/d/a", 7, { ifUnchangedSince: 8 });
+    expect(sent.map((s) => s.body)).toEqual([
+      { path: "/d/a", at: "2026-01-01T00:00:00.000Z" },
+      { path: "/d/a", at: "7", to: "/d/b", overwrite: true },
+      { path: "/d/a", at: "7", overwrite: true, if_match: '"n:2"' },
+      { path: "/d/a", at: "7", if_unchanged_since: 8 },
+    ]);
+  });
+
   test("a glob asks for up to 1,000 files, and says whether these are all", async () => {
     let answer = jsonRes({ paths: ["/d/a", "/d/b/c"], complete: false, truncated_reason: "limit" });
     const { drive, asked } = asking(() => answer);
@@ -432,7 +574,9 @@ describe("a client acting for a person", () => {
 
 describe("a client for given folders", () => {
   /** Answers every call, and keeps the folders of each token sent (`undefined`: the whole drive). */
-  const recording = (answer = () => jsonRes({ ...meta("a"), entries: [], changes: [] })) => {
+  const recording = (
+    answer = () => jsonRes({ ...meta("a"), entries: [], changes: [], versions: [] }),
+  ) => {
     const sent: unknown[] = [];
     const drive = httpDriveClient({
       url: "http://drive",
@@ -468,6 +612,9 @@ describe("a client for given folders", () => {
     ["setAcl", (d) => d.setAcl("/a/d", []), own],
     ["setAnchor", (d) => d.setAnchor("/a/d", "on"), own],
     ["restore", (d) => d.restore("/a/f", new Date(0)), own],
+    ["read at a change", (d) => d.read("/a/f", { at: 7 }), own],
+    ["versions", (d) => d.versions("/a/f"), undefined],
+    ["changes", (d) => d.changes("/a"), undefined],
   ])("%s sends the token for its folders, or the drive's for a look", async (_, call, paths) => {
     const { drive, sent } = recording();
     await call(drive.within(own));

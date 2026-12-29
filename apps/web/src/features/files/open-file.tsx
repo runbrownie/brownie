@@ -24,6 +24,7 @@ export function OpenFile({
     size: file.size,
     modifiedAt: file.modifiedAt,
     runsCode: file.executable === true,
+    noHistory: file.readOnly !== undefined,
   };
   const download = root.rawPath(path, true);
   const note =

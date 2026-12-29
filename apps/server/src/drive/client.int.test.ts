@@ -30,7 +30,7 @@ import {
 } from "./layout.ts";
 import { DrivePrepare, type PrepareInput } from "./prepare.ts";
 import { driveContract } from "./testing/drive-contract.ts";
-import { DriveTokens } from "./tokens.ts";
+import { DriveTokens, subjectOf } from "./tokens.ts";
 
 /**
  * Against a real mindmount (compose service `mindmount-server`) that trusts the public key `pnpm drive-issuer-key`
@@ -71,6 +71,58 @@ describe.skipIf(!enabled)("httpDriveClient against mindmount", () => {
   });
 
   const folder = () => `/t-${randomUUID().slice(0, 8)}/p`;
+
+  test("an agent's token reads a file, and nothing from an earlier time", async () => {
+    const drive = make();
+    const at = folder();
+    const agent = randomUUID();
+    await drive.setAnchor(at, "on");
+    await drive.setAcl(at, [{ principal: `user:${subjectOf(agent, 0)}`, write: true }]);
+    await drive.write(`${at}/a.md`, Buffer.from("a"));
+    const id = (await drive.lastChangeId(at)) as number;
+    const mine = httpDriveClient({
+      url: url as string,
+      token: async () => tokens.workload(agent, 0),
+    });
+    expect((await mine.read(`${at}/a.md`))?.body.toString()).toBe("a");
+    await expect(mine.read(`${at}/a.md`, { at: id })).rejects.toMatchObject({ status: 403 });
+    await expect(mine.versions(`${at}/a.md`)).rejects.toMatchObject({ status: 403 });
+  });
+
+  test("a restore into a folder that is gone makes it, and an agent of the folder above reads the file", async () => {
+    const drive = make();
+    const at = folder();
+    const agent = randomUUID();
+    await drive.setAnchor(at, "on");
+    await drive.setAcl(at, [{ principal: `user:${subjectOf(agent, 0)}`, write: true }]);
+    await drive.write(`${at}/sub/deep/a.md`, Buffer.from("a"));
+    await drive.removeFolder(`${at}/sub`);
+    const [gone] = (await drive.changes(at, { recursive: true, op: "delete" })).changes;
+    await drive.restore(`${at}/sub/deep/a.md`, (gone?.id as number) - 1);
+    const mine = httpDriveClient({
+      url: url as string,
+      token: async () => tokens.workload(agent, 0),
+    });
+    expect((await mine.read(`${at}/sub/deep/a.md`))?.body.toString()).toBe("a");
+  });
+
+  test("saves by one actor merge only within the same clock minute", async () => {
+    const drive = make();
+    const at = folder();
+    await drive.setAnchor(at, "on");
+    const file = `${at}/a.md`;
+    const write = (body: string) => drive.write(file, Buffer.from(body));
+    const untilNextMinute = () => 60_000 - (Date.now() % 60_000);
+    // The first two saves just before a minute ends, so that they are seconds apart across it.
+    const wait = untilNextMinute() - 2000;
+    await new Promise((r) => setTimeout(r, wait < 0 ? wait + 60_000 : wait));
+    await write("new file");
+    await write("one");
+    await new Promise((r) => setTimeout(r, untilNextMinute() + 500));
+    await write("two");
+    await write("three");
+    expect((await drive.versions(file))?.map((v) => v.kind)).toEqual(["save", "save", "create"]);
+  }, 90_000);
 
   test("find leaves out a deleted folder's id", async () => {
     const drive = make();

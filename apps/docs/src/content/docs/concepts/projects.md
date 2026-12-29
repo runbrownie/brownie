@@ -24,7 +24,25 @@ A person can open and edit the files of every project that isn't [archived](#arc
 
 If a page says **Can't show the files right now**, Brownie can't reach the folder, or the folder [needs repair](#when-a-projects-folder-needs-repair). While it can't be reached, the page looks again about once a minute, and changes to the files are refused.
 
-The app has no way to see earlier versions of a file.
+## Earlier versions and deleted files
+
+In a project and in `Everyone`, a file's earlier versions and deleted files are kept for 30 days. Saves by the same person or agent within the same clock minute can become one version. Links aren't kept. People can see earlier versions and deleted files; agents can't.
+
+### Earlier versions
+
+Open a file and choose **History** in the bar above it. With unsaved changes, save or discard them first. Each version shows when it was saved and who saved it. Choose one to read it, or to download it if the app can't show it. **Restore this version** makes it the file's content again, and the message that follows has **Undo**.
+
+A file moved into a project shows only the versions from after it was moved there.
+
+### Deleted files
+
+Choose **Deleted files…** in the ⋯ menu of a project's page or Everyone's. While the folder is empty, the button is also beside **Upload files**. The list shows what was deleted, when and by whom, and you can search it by name. In a busy folder it can end with **Showing files deleted since** and a date; **Look further back** goes on from there.
+
+**Restore** puts a file back where it was. If something else has its name now, it comes back beside it, for example as `plan (restored).md`.
+
+Deleted files shows the last deleted file of each name, also when a new file has that name now. A deleted file isn't listed while a link has its name, or if it has the same content as the file there now. What was deleted inside a `.git` folder that is still there isn't listed.
+
+A deleted folder is one row. Restoring it brings each file back as it was before its own delete. A restored folder also has files that were deleted in it earlier. If it holds a git repository, git may then report an unfinished merge or an old lock file. A folder can't be restored while a file or a link has its name.
 
 ## Who can open one
 
@@ -64,7 +82,7 @@ Archive a project when its work is done. In the app, it's **Archive** in the pro
 
 Archiving stops access to the folder for every agent: the assigned agents, their sessions and spawned agents, and every Chief of Staff. Nothing is deleted. On Host runners, see [Host runners](#host-runners).
 
-People can still open and download the files. Nobody can change them, and the project's details and agents can't be changed either. The project moves to **Archived**, at the bottom of the list, and keeps its name and folder.
+People can still open and download the files, and read their earlier versions and the list of deleted files, but can't restore either. Nobody can change the files, and the project's details and agents can't be changed either. The project moves to **Archived**, at the bottom of the list, and keeps its name and folder.
 
 **Restore** (on the project's row, its page, or in the ⋯ menu) gives the same agents access again, and Chiefs of Staff too. Agents get a note when a project of theirs is archived or restored.
 
@@ -116,6 +134,10 @@ For a signed-in person, the API has:
 | `DELETE /api/projects/:id/agents/:ref` | Remove an agent |
 | `POST /api/projects/:id/archive` | Archive it |
 | `POST /api/projects/:id/restore` | Restore it |
+| `GET /api/projects/:id/versions/<path>` | List a file's earlier versions. With `?version=`, read one. Here and in the next three, `:id` can be `everyone` |
+| `POST /api/projects/:id/versions/restore` | Restore a version: `path` and `version` |
+| `GET /api/projects/:id/deleted` | List the deleted files. `?before=` takes an answer's `next` |
+| `POST /api/projects/:id/deleted/restore` | Restore a deleted file or folder: a row's `kind`, `path` and `id` |
 | `GET /api/projects/:id/file-count` | Count an archived project's files, exactly up to 1,000 |
 | `POST /api/projects/:id/delete` | Start deleting an archived project: `name`, its name. It answers once the delete runs |
 

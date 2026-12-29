@@ -8,13 +8,16 @@ export function ImageFile({
   path,
   name,
   plate = false,
+  raw,
 }: {
   path: string;
+  /** Where its bytes are, when not the root's file at `path`. */
+  raw?: string;
   name: string;
   plate?: boolean;
 }) {
   const root = useFileRoot();
-  const src = useSignedUrl(root.rawPath(path));
+  const src = useSignedUrl(raw ?? root.rawPath(path));
   return (
     // On a plate, so a tiny image shows as one: centred, never scaled up.
     <div

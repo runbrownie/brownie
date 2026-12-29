@@ -14,6 +14,42 @@ export type DriveEntry = {
   linkTarget: string | null;
   /** A file only: what a mount shows as `+x`. */
   executable: boolean;
+  /** Of a file's content, as in `DriveVersion`; null for anything else. */
+  hash: string | null;
+};
+/** One version of a file. Saves by one principal in a short while can be one version. */
+export type DriveVersion = {
+  /** The change that made it. */
+  id: number;
+  /** Where the file was then: `read` takes this path with `id`, also after a rename. */
+  path: string;
+  kind: "save" | "create" | "restore" | "move" | "delete" | "baseline";
+  actor: string;
+  /** Its last merged save, ISO in UTC. */
+  at: string;
+  size: number | null;
+  /** Of the content: a move has that of the version before it, a delete none. */
+  hash: string | null;
+  hasContent: boolean;
+};
+/** One row of the drive's log. */
+export type DriveChange = {
+  id: number;
+  op: string;
+  /** Rows that one call, or one save by rename, wrote share it; so can rows of unrelated changes. */
+  operation: string;
+  fileId: string;
+  path: string | null;
+  oldPath: string | null;
+  actor: string;
+  at: string;
+  /**
+   * Of the file's content: a delete has what the file had last, a move none. Null for what isn't about a file's content:
+   * a folder, a link, a list, history and a purge.
+   */
+  hash: string | null;
+  /** A restore's: the version whose content it wrote. */
+  restoredFrom: number | null;
 };
 export type AclEntry = { principal: `user:${string}` | `group:${string}`; write: boolean };
 
@@ -66,6 +102,13 @@ export type FileChange = "create" | "write" | "edit" | "move" | "delete" | "rest
 /** `timeoutMs`: this call's own limit, in place of the client's. Once `signal` aborts, the call fails with its reason. */
 export type CallOptions = { timeoutMs?: number; signal?: AbortSignal };
 
+export type RestoreOptions = {
+  to?: string;
+  overwrite?: boolean;
+  ifMatch?: string;
+  ifUnchangedSince?: number;
+};
+
 export interface DriveClient {
   /** The same drive for one principal's action: what it changes there is recorded as theirs. */
   as(principalId: string): DriveClient;
@@ -89,10 +132,35 @@ export interface DriveClient {
    * The files at any depth that match, up to the drive's 1,000. `complete`: these are all. None for a missing folder.
    */
   glob(path: string, pattern: string): Promise<{ paths: string[]; complete: boolean }>;
-  read(path: string): Promise<{ body: Buffer; etag: string } | undefined>;
+  /** The versions of the file now at the path, newest first, all pages. Undefined: no file is there. */
+  versions(path: string): Promise<DriveVersion[] | undefined>;
+  /**
+   * One page of up to 1,000 rows of the log, newest first. `next` is absent on the last one. A page can be empty and have
+   * a `next`.
+   */
+  changes(
+    path: string,
+    o?: { recursive?: boolean; op?: string; since?: Date; cursor?: number },
+  ): Promise<{ changes: DriveChange[]; next?: number }>;
+  /**
+   * `at`: the file that was at the path right after that change, with the last content of the version it had then.
+   * Undefined when none was there. The caller first checks that the path is still the file's own, and then compares
+   * `hashStart` with the version's hash.
+   */
+  read(path: string, o?: { at?: number }): Promise<{ body: Buffer; etag: string } | undefined>;
   readStream(
     path: string,
-  ): Promise<{ body: NodeJS.ReadableStream; size: number; etag: string } | undefined>;
+    o?: { at?: number },
+  ): Promise<
+    | {
+        body: NodeJS.ReadableStream;
+        size: number;
+        etag: string;
+        /** With `at`: how the `DriveVersion.hash` of this content begins (8 digits). */
+        hashStart?: string;
+      }
+    | undefined
+  >;
   /** `timeoutMs`: this call's own limit, in place of the client's. */
   write(
     path: string,
@@ -128,11 +196,19 @@ export interface DriveClient {
   removeAcl(path: string): Promise<boolean>;
   /** Creates the folder when it's missing. */
   setAnchor(path: string, history: "on" | "off"): Promise<void>;
-  restore(path: string, at: Date): Promise<void>;
+  /**
+   * Writes what was at the path at that moment, or right after that change, back as a new version: at `to`, or at the
+   * path. A `to` that another file has is refused (409 `already_exists`) without `overwrite`. A folder takes neither,
+   * and files made in it since are deleted.
+   * One of two checks on where it goes, each made with the restore as one step and refused with 412 `stale`. `ifMatch`:
+   * the file there has this etag. `ifUnchangedSince`: nothing changed at that path after this change, whatever is there
+   * now; it goes before the 409. The path is checked first, and the content afterwards, as for `read`.
+   */
+  restore(path: string, at: Date | number, o?: RestoreOptions): Promise<void>;
   /**
    * This drive with a token for `folders` only: any other path is refused (403 `outside_folder`). `stat`, `list`,
-   * `find`, `lastChange`, `lastChangeId` and `glob` are this client's own. `link`'s token also covers its target. It
-   * goes together with `as`, in either order.
+   * `find`, `lastChange`, `lastChangeId`, `glob`, `versions` and `changes` are this client's own. `link`'s token also
+   * covers its target. It goes together with `as`, in either order.
    */
   within(folders: readonly string[]): DriveClient;
 }
@@ -153,6 +229,7 @@ const toEntry = (m: EntryMeta): DriveEntry => ({
   canWrite: m.can_write,
   linkTarget: m.link_target ?? null,
   executable: m.executable === true,
+  hash: m.content_hash ?? null,
 });
 
 /** `/a b/c` → `/a%20b/c`: each segment encoded, the slashes kept. */
@@ -161,6 +238,9 @@ const encodePath = (p: string) =>
     .split("/")
     .map((s) => encodeURIComponent(s))
     .join("/");
+
+/** The etag of a version is `"<file>:c<change>:<start of the content's hash>"`. */
+const hashStart = (etag: string) => /:c\d+:([0-9a-f]{8})"$/.exec(etag)?.[1];
 
 async function failure(res: Response, folders?: readonly string[]): Promise<DriveError> {
   let code = "";
@@ -211,6 +291,32 @@ const failed = (e: unknown): never => {
   throw callFailure(e);
 };
 
+const toVersion = (v: components["schemas"]["VersionEntry"]): DriveVersion => ({
+  id: v.change_id,
+  path: v.path,
+  kind: v.kind,
+  actor: v.actor,
+  at: isoTime(v.updated_at),
+  size: v.size_bytes ?? null,
+  hash: v.content_hash ?? null,
+  hasContent: v.has_content,
+});
+
+const toChange = (c: components["schemas"]["ChangeEntry"]): DriveChange => ({
+  id: c.id,
+  op: c.op,
+  operation: c.operation_id,
+  fileId: c.node_id,
+  path: c.path ?? null,
+  oldPath: c.old_path ?? null,
+  actor: c.actor,
+  at: isoTime(c.created_at),
+  hash: c.content_hash ?? null,
+  restoredFrom: (c.context as { source_change_id?: number } | null)?.source_change_id ?? null,
+});
+
+/** The most rows of the log the drive answers in one page. */
+const CHANGES_MAX = 1000;
 /** The most ids the drive looks up in one call. */
 const LOOKUP_MAX = 1000;
 /** The most paths it answers for one glob. */
@@ -289,6 +395,7 @@ function driveClient(
   };
   const json = async <T>(res: Response) => (await ok(res)).json().catch(failed) as Promise<T>;
   const file = (p: string) => `/v1/files${encodePath(p)}`;
+  const fileAt = (p: string, at?: number) => `${file(p)}${at === undefined ? "" : `?at=${at}`}`;
   /** The newest change in the folder, at any depth: of this kind, or of any. */
   const newestChange = async (
     p: string,
@@ -394,8 +501,45 @@ function driveClient(
       const { paths, complete } = await json<components["schemas"]["GlobResponse"]>(res);
       return { paths, complete };
     },
-    async read(p) {
-      const res = await call("GET", file(p));
+    async versions(p) {
+      if (limited) return limited.outer.versions(p);
+      const out: DriveVersion[] = [];
+      let cursor: number | null | undefined;
+      do {
+        const o: Record<string, string> = cursor ? { cursor: `${cursor}` } : {};
+        const res = await call("GET", `/v1/versions${query(p, o)}`);
+        if (res.status === 404) {
+          missing(res);
+          return undefined;
+        }
+        if (res.status === 409) {
+          const err = await failure(res);
+          if (err.code === "is_a_directory") return undefined;
+          throw err;
+        }
+        const page = await json<components["schemas"]["VersionsResponse"]>(res);
+        out.push(...page.versions.map(toVersion));
+        cursor = page.next_cursor;
+      } while (cursor);
+      return out;
+    },
+    async changes(p, opts = {}) {
+      if (limited) return limited.outer.changes(p, opts);
+      const { recursive, op, since, cursor } = opts;
+      const o = {
+        limit: `${CHANGES_MAX}`,
+        ...(recursive ? { recursive: "true" } : {}),
+        ...(op ? { op } : {}),
+        ...(since ? { since: since.toISOString() } : {}),
+        ...(cursor === undefined ? {} : { cursor: `${cursor}` }),
+      };
+      const res = await call("GET", `/v1/changes${query(p, o)}`);
+      const page = await json<components["schemas"]["ChangesResponse"]>(res);
+      const changes = page.changes.map(toChange);
+      return page.next_cursor ? { changes, next: page.next_cursor } : { changes };
+    },
+    async read(p, { at } = {}) {
+      const res = await call("GET", fileAt(p, at));
       if (res.status === 404) {
         missing(res);
         return undefined;
@@ -404,18 +548,20 @@ function driveClient(
       const body = Buffer.from(await res.arrayBuffer().catch(failed));
       return { body, etag: res.headers.get("etag") ?? "" };
     },
-    async readStream(p) {
-      const res = await call("GET", file(p));
+    async readStream(p, { at } = {}) {
+      const res = await call("GET", fileAt(p, at));
       if (res.status === 404) {
         missing(res);
         return undefined;
       }
       await ok(res);
       if (!res.body) throw new DriveError(res.status, "drive_error", "The drive sent no body.");
+      const etag = res.headers.get("etag") ?? "";
       return {
         body: Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0]),
         size: Number(res.headers.get("content-length") ?? 0),
-        etag: res.headers.get("etag") ?? "",
+        etag,
+        ...(at === undefined ? {} : { hashStart: hashStart(etag) }),
       };
     },
     async write(p, body, opts = {}) {
@@ -492,8 +638,18 @@ function driveClient(
     async setAnchor(p, history) {
       await ok(await call("PUT", "/v1/anchors", { json: { path: p, history } }));
     },
-    async restore(p, at) {
-      await ok(await call("POST", "/v1/restore", { json: { path: p, at: at.toISOString() } }));
+    async restore(p, at, opts = {}) {
+      const moment = typeof at === "number" ? `${at}` : at.toISOString();
+      const json = {
+        path: p,
+        at: moment,
+        to: opts.to,
+        overwrite: opts.overwrite,
+        if_match: opts.ifMatch,
+        if_unchanged_since: opts.ifUnchangedSince,
+      };
+      // `to` has to be in the client's folders too: the drive checks it.
+      await ok(await call("POST", "/v1/restore", { json }));
     },
     within(folders) {
       if (limited) throw new Error("already limited");

@@ -1152,7 +1152,11 @@ describe("over the drive's limit for one call", () => {
     [
       "250 earlier versions",
       async (drive) => {
-        for (let i = 0; i <= 250; i++) await write(drive, `${PLACE}/a.md`, String(i));
+        for (let i = 0; i <= 250; i++) {
+          // Saves a minute apart are versions of their own.
+          vi.setSystemTime(Date.now() + MINUTE);
+          await write(drive, `${PLACE}/a.md`, String(i));
+        }
         expect(drive.pastVersions(PLACE)).toBeGreaterThanOrEqual(250);
       },
     ],
@@ -1224,8 +1228,10 @@ describe("over the drive's limit for one call", () => {
   ])("%s at the same moment are deleted too", async (_, files, times) => {
     const s = setup({ limit: 10 });
     const { id } = await archived(s);
+    // Each pass by another actor, so that each save is a version of its own.
     for (let i = 0; i < times; i++)
-      for (let f = 0; f < files; f++) await s.drive.write(`${PLACE}/f${f}`, Buffer.from(`${i}`));
+      for (let f = 0; f < files; f++)
+        await s.drive.as(`p${i % 2}`).write(`${PLACE}/f${f}`, Buffer.from(`${i}`));
 
     await s.deletes.start(by, id, "Brownie");
     await rest();
@@ -1241,7 +1247,9 @@ describe("over the drive's limit for one call", () => {
   test("the oldest versions go first", async () => {
     const s = setup({ limit: 10 });
     const { id } = await archived(s);
-    for (let i = 0; i < 24; i++) await s.drive.write(`${PLACE}/a.md`, Buffer.from(String(i)));
+    // Each by another actor, so that each save is a version of its own.
+    for (let i = 0; i < 24; i++)
+      await s.drive.as(`p${i % 2}`).write(`${PLACE}/a.md`, Buffer.from(String(i)));
     const cuts: number[] = [];
     const real = s.drive.purge;
     s.drive.purge = async (path, o) => {

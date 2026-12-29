@@ -317,8 +317,8 @@ test("an archived project without files says that it is archived, and has no but
 });
 
 test.each([
-  ["a live", {}, ["Edit details…", "Copy folder path", "Archive project"]],
-  ["an archived", ARCHIVED, ["Copy folder path", "Restore", "Delete project…"]],
+  ["a live", {}, ["Edit details…", "Copy folder path", "Deleted files…", "Archive project"]],
+  ["an archived", ARCHIVED, ["Copy folder path", "Deleted files…", "Restore", "Delete project…"]],
   ["a half deleted", STOPPED, ["Copy folder path", "Delete project…"]],
 ])("%s project's menu", async (_, over, items) => {
   serve(over);
@@ -345,6 +345,7 @@ test("in a header with no room, an archived project's menu has Refresh first and
     "Refresh",
     "Project details",
     "Copy folder path",
+    "Deleted files…",
     "Restore",
     "Delete project…",
   ]);

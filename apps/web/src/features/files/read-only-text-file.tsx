@@ -48,6 +48,7 @@ export function ReadOnlyTextFile({
         download={root.rawPath(path, true)}
         runsCode={file.executable === true}
         actions={actions}
+        noHistory={file.readOnly !== undefined}
       />
       {file.readOnly === "generated" && <GeneratedNote />}
       {file.readOnly === "link" && <EveryoneNote what="file" path={file.everyonePath ?? ""} />}

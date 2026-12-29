@@ -20,6 +20,8 @@ Run by the T-24 tech lead on 2026-12-26, before any design depended on them.
 
 **The finding that shapes the build:** a save-by-replace gives the file a new id, and mindmount's version list for that file then starts over. History has to follow the replaced files too (see check 2).
 
+**Settled by mindmount 0.0.2-rc.1:** a file that is saved by replacing it keeps its id and its versions, so there are no replaced files to follow.
+
 ## Setup
 
 - `mindmount-server` and `mindmount` `0.0.1-rc.1` (source: tag `v0.0.1-rc.1`, `f4a353a`), Postgres 18 and RustFS 1.0.4, with the images, database roles and config of `docker-compose.dev.yml` and `compose/mindmount/`.

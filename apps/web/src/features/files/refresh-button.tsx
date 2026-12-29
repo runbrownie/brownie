@@ -3,6 +3,7 @@ import { RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { readAgain } from "@/features/files/history-api";
 import { useFileRoot } from "@/features/files/root";
 
 export type Refresh = { refreshing: boolean; refresh(): void };
@@ -21,7 +22,7 @@ export function useRefresh(): Refresh {
       if (refreshing) return;
       setPressed(true);
       const keys = [root.key, ...(root.alsoRefresh ?? [])];
-      void Promise.all(keys.map((queryKey) => qc.invalidateQueries({ queryKey }))).finally(() =>
+      void Promise.all(keys.map((queryKey) => readAgain(qc, queryKey).looked)).finally(() =>
         setPressed(false),
       );
     },
