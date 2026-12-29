@@ -11,7 +11,7 @@ title: Host runners
 
 ## Install mindmount
 
-A Host agent's drive is mounted on this machine by `mindmount` 0.0.3-rc.1, the same version as the drive server. With a drive server older than 0.0.2-rc.1, Brownie refuses to start: "The drive server at … is too old. Brownie needs mindmount 0.0.2-rc.1 or later." Download the release for your machine from GitHub, check it against the release's checksums, and unpack it:
+A Host agent's drive is mounted on this machine by `mindmount` 0.0.3-rc.1, the version of the drive server in `docker-compose.dev.yml`. Download the release for your machine from GitHub, check it against the release's checksums, and unpack it:
 
 ```sh
 v=0.0.3-rc.1
@@ -26,3 +26,5 @@ tar -xzf "mindmount-$arch-unknown-linux-gnu.tar.gz"
 Then either put the binary on your `PATH` (for example `sudo install -m 0755 "mindmount-$arch-unknown-linux-gnu/mindmount" /usr/local/bin/mindmount`) or point `BROWNIE_MINDMOUNT_BIN` at it, and restart the server. The mount also needs FUSE: `fusermount3` (`sudo apt install fuse3`) and `user_allow_other` in `/etc/fuse.conf` (`echo user_allow_other | sudo tee -a /etc/fuse.conf`). Settings → Runners → This machine (Host) checks all three.
 
 On a Mac, use the release's `apple-darwin` build for your chip. It mounts through a local NFS server, so FUSE isn't needed.
+
+**Upgrading.** Update Brownie before the drive server, or both together. Then install the new `mindmount` on this machine and on every SSH Host machine. Until a machine has it, its runner shows "mindmount 0.0.3-rc.1 isn't installed." and starts no agents. With a drive server older than 0.0.2-rc.1, Brownie refuses to start: "The drive server at … is too old. Brownie needs mindmount 0.0.2-rc.1 or later."
