@@ -132,7 +132,7 @@ export function SectionNav({
           })}
         </ul>
       </nav>
-      <div className="@min-[40rem]:hidden">
+      <div className="min-w-0 @min-[40rem]:hidden">
         <Select
           value={selected ?? CONFIG_SECTIONS[0].id} // After the list has closed, or its close takes the focus back to the trigger.
           onValueChange={(v) => setTimeout(() => onJump(v as SectionId))}

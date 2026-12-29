@@ -109,7 +109,7 @@ const Arrow = () => (
 const subjectLinked = (entry: ActionEntry) =>
   entry.subjectExists &&
   Boolean(ACTION_COPY[entry.verb].shown ?? entry.subject) &&
-  subjectPath(entry.subjectKind, entry.subject) !== undefined;
+  subjectPath(entry) !== undefined;
 
 /** A subject name as plain text: medium muted (a gone subject), isolated with its controls shown. */
 const GoneName = ({ text }: { text: string }) => (
@@ -125,7 +125,7 @@ const GoneName = ({ text }: { text: string }) => (
 function Subject({ entry, linked, lead }: { entry: ActionEntry; linked: boolean; lead?: string }) {
   const { shown, noun } = ACTION_COPY[entry.verb];
   const before = lead === undefined ? "" : `${lead} `;
-  const path = subjectPath(entry.subjectKind, entry.subject);
+  const path = subjectPath(entry);
   if (noun !== undefined) {
     if (!entry.subject) return `${before}${noun}`;
     return (
@@ -364,6 +364,23 @@ function CarrierReview({ entry, carrierRef }: { entry: ActionEntry; carrierRef: 
   );
 }
 
+/** Review of who was added to a project or removed from it: its page, with its agents open. None once it is gone. */
+function ReviewAgents({ entry }: { entry: ActionEntry }) {
+  if (!entry.subjectExists || entry.projectId === undefined) return null;
+  return (
+    <ReviewButton>
+      <Link
+        to="/projects/$id/$"
+        params={{ id: entry.projectId, _splat: "" }}
+        search={{ details: "agents" }}
+        aria-label={`Review the agents of ${visibleControls(entry.subject)}`}
+      >
+        Review
+      </Link>
+    </ReviewButton>
+  );
+}
+
 const reviewLabel = (entry: ActionEntry) => `Review ${visibleControls(entry.effect ?? "")}`.trim();
 
 /**
@@ -510,6 +527,7 @@ export const ActionRow = memo(function ActionRow({
           </>
         )}
         <Review entry={entry} />
+        {agents && <ReviewAgents entry={entry} />}
       </span>
     </p>
   );

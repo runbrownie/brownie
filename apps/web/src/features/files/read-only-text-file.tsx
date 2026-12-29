@@ -5,7 +5,7 @@ import type { Diag } from "@/components/code-editor/code-editor-setup";
 import { CodeSurface } from "@/components/code-editor/code-surface";
 import type { TextView } from "@/features/files/editable-text-file";
 import { FileStrip } from "@/features/files/file-strip";
-import { GeneratedNote } from "@/features/files/generated-note";
+import { EveryoneNote, GeneratedNote } from "@/features/files/generated-note";
 import { isMarkdownPath, MarkdownFile } from "@/features/files/markdown-file";
 import { Pane } from "@/features/files/pane";
 import { PathStrip } from "@/features/files/path-strip";
@@ -15,8 +15,8 @@ import { useFileRoot } from "@/features/files/root";
 const NO_DIAGNOSTICS: [] = [];
 const NOOP = () => {};
 
-/** A text of a root that can't be saved: the strips and the text in a read-only editor. The text is untrusted
- *  (a skill's): it is shown only through CodeSurface, as text, never as markup. */
+/** A text that can't be saved (a skill's, a generated file, a file in Everyone): the strips and the text in a
+ *  read-only editor. The text is untrusted: it is shown only through CodeSurface, as text, never as markup. */
 export function ReadOnlyTextFile({
   path,
   file,
@@ -35,7 +35,7 @@ export function ReadOnlyTextFile({
   const name = nameOf(path);
   const nameId = useId();
   const states = useRef(new Map<string, EditorState>()).current;
-  // The generated-file note reads as a note about the file: under its title row, above the text.
+  // A note on why the file is read-only reads as a note about the file: under its title row, above the text.
   const strip = (actions: ReactNode) => (
     <>
       <FileStrip
@@ -49,6 +49,7 @@ export function ReadOnlyTextFile({
         actions={actions}
       />
       {file.readOnly === "generated" && <GeneratedNote />}
+      {file.readOnly === "link" && <EveryoneNote what="file" path={file.everyonePath ?? ""} />}
     </>
   );
   const source = (
@@ -80,6 +81,7 @@ export function ReadOnlyTextFile({
           strip={strip}
           source={source}
           forceSource={forceSource}
+          readOnly={file.readOnly === "link"}
         />
       ) : (
         <>

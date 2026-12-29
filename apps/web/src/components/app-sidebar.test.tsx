@@ -250,15 +250,15 @@ const hrefs = (nav: HTMLElement) =>
 
 const MORE_PAGES = ["/library", "/schedules", "/usage", "/settings"];
 
-test("on a phone the nav shows Inbox, Tasks and Team files, and More discloses the rest, remembered per browser", async () => {
+test("on a phone the nav shows Inbox, Tasks and Projects, and More discloses the rest, remembered per browser", async () => {
   const first = await openPhoneNav("/inbox");
   const more = within(first.nav).getByRole("button", { name: "More" });
   expect(more).toHaveAttribute("aria-expanded", "false");
-  expect(hrefs(first.nav)).toEqual(["/inbox", "/tasks", "/files"]);
+  expect(hrefs(first.nav)).toEqual(["/inbox", "/tasks", "/projects"]);
 
   await userEvent.click(more);
   expect(more).toHaveAttribute("aria-expanded", "true");
-  expect(hrefs(first.nav)).toEqual(["/inbox", "/tasks", "/files", ...MORE_PAGES]);
+  expect(hrefs(first.nav)).toEqual(["/inbox", "/tasks", "/projects", ...MORE_PAGES]);
 
   // A later visit in the same browser finds it open.
   cleanup();
@@ -267,7 +267,7 @@ test("on a phone the nav shows Inbox, Tasks and Team files, and More discloses t
     "aria-expanded",
     "true",
   );
-  expect(hrefs(again.nav)).toEqual(["/inbox", "/tasks", "/files", ...MORE_PAGES]);
+  expect(hrefs(again.nav)).toEqual(["/inbox", "/tasks", "/projects", ...MORE_PAGES]);
 });
 
 test("on a phone More is open for the visit while one of its pages is current, without remembering it", async () => {
@@ -292,7 +292,7 @@ test("on a phone More is open for the visit while one of its pages is current, w
   // Leaving its pages closes it again: the visit was never remembered.
   await act(() => router.navigate({ to: "/inbox" }));
   expect(more).toHaveAttribute("aria-expanded", "false");
-  expect(hrefs(nav)).toEqual(["/inbox", "/tasks", "/files"]);
+  expect(hrefs(nav)).toEqual(["/inbox", "/tasks", "/projects"]);
 });
 
 test("on a phone More reopened by hand after closing it on one of its pages stays open after leaving", async () => {
@@ -305,7 +305,7 @@ test("on a phone More reopened by hand after closing it on one of its pages stay
 
   await act(() => router.navigate({ to: "/inbox" }));
   expect(more).toHaveAttribute("aria-expanded", "true");
-  expect(hrefs(nav)).toEqual(["/inbox", "/tasks", "/files", ...MORE_PAGES]);
+  expect(hrefs(nav)).toEqual(["/inbox", "/tasks", "/projects", ...MORE_PAGES]);
 });
 
 test("on a phone Search is one icon button with no key hint, and it opens the palette", async () => {
@@ -321,5 +321,5 @@ test("on a desktop the nav has no More: all seven sections are rows", async () =
   renderApp("/inbox", alice);
   const nav = await screen.findByRole("navigation", { name: "Main" });
   expect(within(nav).queryByRole("button", { name: "More" })).toBeNull();
-  expect(hrefs(nav)).toEqual(["/inbox", "/tasks", "/files", ...MORE_PAGES]);
+  expect(hrefs(nav)).toEqual(["/inbox", "/tasks", "/projects", ...MORE_PAGES]);
 });

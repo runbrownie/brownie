@@ -4,6 +4,7 @@ import {
   type Actor,
   type CreatedProject,
   cleanProjectName,
+  nothingVisible,
   PROJECT_DESCRIPTION_MAX,
   type Project,
   type Projects,
@@ -51,11 +52,14 @@ function checkedName(raw: string): string {
   return cleanProjectName(raw);
 }
 
-/** Trimmed, without what Postgres can't store, and with mentions by ref alone: every agent on it reads one text. The length is in code points, as the table's check counts. */
+/**
+ * Trimmed, without what Postgres can't store, and with mentions by ref alone: every agent on it reads one text. Empty when
+ * nothing in it can be seen. The length is in code points, as the table's check counts.
+ */
 function checkedDescription(raw: string): string {
   const text = withoutMentionLabels(raw.replaceAll("\0", "")).trim();
   if ([...text].length > PROJECT_DESCRIPTION_MAX) throw descriptionLong();
-  return text;
+  return nothingVisible(text) ? "" : text;
 }
 
 /**
@@ -98,6 +102,20 @@ export class ProjectService {
     return project;
   }
 
+  /** A live project's folder as it is stored now: its id on the drive can change (projects spec §2.3). */
+  async folder(id: string): Promise<{ id: string; folder: string; folderId: string | null }> {
+    const { id: known, folder, folderId } = await this.#live(id);
+    return { id: known, folder, folderId };
+  }
+
+  /** Every live project's folder. */
+  async folders(): Promise<{ id: string; folder: string }[]> {
+    return this.d.db
+      .select({ id: projects.id, folder: projects.folder })
+      .from(projects)
+      .where(isNull(projects.archivedAt));
+  }
+
   async byName(name: string): Promise<Project> {
     const [project] = await this.#read(eq(projects.nameKey, projectNameKey(name)));
     if (!project) throw projectNotFound(`No project named ${cleanProjectName(name)}.`);
@@ -120,7 +138,7 @@ export class ProjectService {
   async previewFolder(raw: string): Promise<string> {
     const name = checkedName(raw);
     await this.#checkNameFree(name);
-    const used = await this.#folders();
+    const used = await this.#usedFolders();
     for (let n = 1; ; n++) {
       const folder = projectFolderOf(name, n);
       if (used.has(folder)) continue;
@@ -191,9 +209,13 @@ export class ProjectService {
       }
     }
     this.#changed(id);
-    await this.#acted(by, "project_created", name);
+    await this.#acted(by, "project_created", { id, name });
     // The project is saved, even if this read fails.
-    return { project: await this.get(id), notAdded: added ? [] : picked.map((a) => a.ref) };
+    const project = await this.get(id);
+    // An add that failed and couldn't be undone leaves its agents on the project.
+    const on = new Set(project.agents.map((a) => a.ref));
+    const notAdded = added ? [] : picked.map((a) => a.ref).filter((ref) => !on.has(ref));
+    return { project, notAdded };
   }
 
   /** The folder never changes, so this needs neither the queue nor the drive. */
@@ -227,7 +249,7 @@ export class ProjectService {
       this.#changed(known);
       // It waits for the queue, and this answer doesn't.
       void this.d.notes.changed(saved.after, saved.before);
-      await this.#acted(by, "project_updated", saved.after.name);
+      await this.#acted(by, "project_updated", saved.after);
     }
     return this.get(known);
   }
@@ -244,7 +266,7 @@ export class ProjectService {
     if (added) {
       this.#changed(added.project.id);
       await this.d.notes.added(by, added.project, added.ids);
-      await this.#acted(by, "project_agents_added", added.project.name, added.refs);
+      await this.#acted(by, "project_agents_added", added.project, added.refs);
     }
     return this.get(id);
   }
@@ -275,7 +297,7 @@ export class ProjectService {
     if (removed) {
       this.#changed(removed.project.id);
       await this.d.notes.removed(by, removed.project, [agentId]);
-      await this.#acted(by, "project_agents_removed", removed.project.name, removed.refs);
+      await this.#acted(by, "project_agents_removed", removed.project, removed.refs);
     }
     return this.get(id);
   }
@@ -361,7 +383,7 @@ export class ProjectService {
     name: string,
     make: (folder: string) => Promise<{ folderId: string }>,
   ): Promise<{ folder: string; folderId: string }> {
-    const used = await this.#folders();
+    const used = await this.#usedFolders();
     for (let n = 1; ; n++) {
       const folder = projectFolderOf(name, n);
       if (used.has(folder)) continue;
@@ -375,7 +397,7 @@ export class ProjectService {
   }
 
   /** Every project's folder, the archived ones' included. */
-  async #folders(): Promise<Set<string>> {
+  async #usedFolders(): Promise<Set<string>> {
     const rows = await this.d.db.select({ folder: projects.folder }).from(projects);
     return new Set(rows.map((r) => r.folder));
   }
@@ -517,11 +539,17 @@ export class ProjectService {
   }
 
   /** `agents`: the refs of those added or removed. Never throws (`OrgActions.emit`). */
-  async #acted(by: Actor, verb: ActionVerb, name: string, agents?: string[]): Promise<void> {
+  async #acted(
+    by: Actor,
+    verb: ActionVerb,
+    project: { id: string; name: string },
+    agents?: string[],
+  ): Promise<void> {
     await this.d.actions?.emit(by, {
       verb,
       subjectKind: "project",
-      subject: name,
+      subject: project.name,
+      projectId: project.id,
       ...(agents ? { agents } : {}),
     });
   }

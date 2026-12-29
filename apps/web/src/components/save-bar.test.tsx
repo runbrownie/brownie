@@ -5,7 +5,10 @@ import { afterEach, expect, test, vi } from "vitest";
 import { installInputModality } from "@/lib/input-modality";
 import { SaveBar, SaveBarSlot } from "./save-bar";
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 type Props = Partial<ComponentProps<typeof SaveBar>>;
 
@@ -252,6 +255,55 @@ test("under a SaveBarSlot the bar renders in the slot, outside the page body", (
   expect(screen.getByTestId("body")).not.toContainElement(bar());
 });
 
+/** The window is 768px high here, and the bar 200px: it covers what is below 568px. */
+function fieldAt(top: number, height = 40) {
+  const el = screen.getByRole("textbox", { name: "Name" });
+  el.getBoundingClientRect = () => new DOMRect(0, top, 300, height);
+  const scroll = vi.fn();
+  el.scrollIntoView = scroll;
+  return { el, scroll };
+}
+const inSlot = (props: Props) => (
+  <SaveBarSlot>
+    <Page {...props} />
+  </SaveBarSlot>
+);
+test.each([
+  ["covers", 600, 1],
+  ["covers in part", 540, 1],
+  ["leaves clear", 500, 0],
+])("a bar that comes up scrolls the focused field into view when it %s it", (_, top, times) => {
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(200);
+  const { rerender } = render(inSlot({}));
+  const { el, scroll } = fieldAt(top);
+  el.focus();
+  rerender(inSlot({ dirty: true }));
+  expect(scroll).toHaveBeenCalledTimes(times);
+  if (times) expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+});
+
+test("a bar that comes up scrolls nothing when no field is focused, or the focused one was out of view", () => {
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(200);
+  const { rerender } = render(inSlot({}));
+  const { el, scroll } = fieldAt(600);
+  rerender(inSlot({ dirty: true }));
+  rerender(inSlot({ active: false }));
+  const below = fieldAt(900);
+  el.focus();
+  rerender(inSlot({ dirty: true }));
+  expect(scroll).not.toHaveBeenCalled();
+  expect(below.scroll).not.toHaveBeenCalled();
+});
+
+test("a bar that comes up doesn't scroll a focused field with no room above it", () => {
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(200);
+  const { rerender } = render(inSlot({}));
+  const { el, scroll } = fieldAt(0, 2000);
+  el.focus();
+  rerender(inSlot({ dirty: true }));
+  expect(scroll).not.toHaveBeenCalled();
+});
+
 /** Two tabs with a bar each; only the shown tab's is active. */
 function Tabs({ on }: { on: "a" | "b" }) {
   return (
@@ -268,7 +320,7 @@ test("switching tabs swaps the bars at once and keeps the scroll margin", () => 
   const bars = document.querySelectorAll("[data-slot=save-bar]");
   expect(bars).toHaveLength(1);
   expect(bars[0]).toHaveTextContent("Tab b");
-  expect(document.documentElement.style.getPropertyValue("--page-footer-height")).not.toBe("");
+  expect(document.documentElement.style.getPropertyValue("--page-footer-clearance")).not.toBe("");
 });
 
 test("a bar that left under the pointer still lets the next Saved linger out", async () => {

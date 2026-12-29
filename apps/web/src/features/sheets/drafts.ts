@@ -6,10 +6,12 @@ export type DraftKey =
   | "new-schedule"
   | "new-profile"
   | "new-kit"
+  | "new-project"
   | "add-skills"
   | `inline:${string}`
   | `new-session:${string}`
-  | `edit-schedule:${string}`;
+  | `edit-schedule:${string}`
+  | `edit-project:${string}`;
 
 const drafts = new Map<DraftKey, unknown>();
 let generation = 0;

@@ -216,6 +216,14 @@ test("Actions: no 'Mark all read'; 'Agent details' and the view actions only on 
   expect(names).not.toContain("Open chat");
 });
 
+test("New project opens its sheet", async () => {
+  const { input } = await openFromInput();
+  await userEvent.type(input, "new project");
+  await userEvent.click(await screen.findByRole("option", { name: "New project" }));
+  expect(await screen.findByRole("dialog", { name: "New project" })).toBeInTheDocument();
+  act(() => closeSheet());
+});
+
 test("'Agent details' is offered on a session page", async () => {
   renderApp(`/agents/${refFor("dev")}/session`, alice);
   await screen.findByRole("combobox", { name: "Message to Dev agent" });
@@ -485,7 +493,7 @@ test("Go to includes Library and its three lists, Usage and each Settings page",
       "Inbox",
       "Agents",
       "Tasks",
-      "Team files",
+      "Projects",
       "Library",
       "Profiles",
       "Kits",

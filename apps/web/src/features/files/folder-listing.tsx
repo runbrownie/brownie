@@ -4,13 +4,13 @@ import { File, Folder, Link2, TriangleAlert, Unlink } from "lucide-react";
 import { visibleControls } from "@/components/untrusted-text";
 import { EntryMenu } from "@/features/files/delete-entry";
 import { formatCount, formatModified, formatSize } from "@/features/files/format";
-import { joinPath, nameOf, segmentsOf } from "@/features/files/paths";
+import { joinPath, nameOf, segmentsOf, shownTarget } from "@/features/files/paths";
 import { useFileRoot } from "@/features/files/root";
 import { sortEntries } from "@/features/files/sort-entries";
 
 const kindLabel = (e: FileEntry): string => {
   if (e.kind === "broken") return "link, target missing";
-  if (e.isLink) return `link to ${visibleControls(e.linkTarget ?? "")}`;
+  if (e.isLink) return e.linkTarget === undefined ? "link" : `link to ${shownTarget(e.linkTarget)}`;
   return e.kind;
 };
 

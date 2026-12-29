@@ -5,7 +5,26 @@ description: A project gives a group of agents a shared folder on the drive, nex
 
 A **project** is a name, an optional description, a group of agents and a folder they share on the drive, `shared/<folder>/`. Next to the projects is `shared/everyone/`, for what the whole team needs: every agent and person can read and write it.
 
-There are no project pages in the app yet. A [Chief of Staff](../chief-of-staff/) creates and changes projects with its tools, and a signed-in person can use the API.
+You create and change projects on the app's **Projects** page. A [Chief of Staff](../chief-of-staff/) can do the same with its tools, and a signed-in person can use the API.
+
+## In the app
+
+**Projects**, in the sidebar, lists `Everyone` first and then your projects from A to Z, each with when its files last changed, the first line of its description and how many agents it has. From 8 projects on, a search field finds one by name or description.
+
+**New project** asks for a name, and optionally a description and agents. The line under the name shows the folder the project will get. If the project is created but an agent couldn't be added, a message that stays until you close it names the agent.
+
+A project's page shows its files. You can open and edit them, upload (or drop) files, make folders and delete. A deletion can be undone from the message that follows it. **Everyone** has the same kind of page for `shared/everyone/`.
+
+**Project details**, the button in the page's header or `]`, opens a panel:
+
+- **About:** the description, **Edit details** to change the name or the description, and the folder's path to copy.
+- **Agents:** **Add** adds agents. The ✕ on an agent removes it, and the message that follows has **Undo**. Both wait for the drive, so an agent shows as added or removed only once it is. **How access works** sums up who can open the files.
+
+A person can open and edit the files of every project. On an agent's own Files page, a link into `Everyone` opens read-only, with a link to the same place on Everyone's page.
+
+If a page says **Can't show the files right now**, Brownie can't reach the folder, or the folder [needs repair](#when-a-projects-folder-needs-repair). While it can't be reached, the page looks again about once a minute, and changes to the files are refused.
+
+The app has no way to archive or delete a project, to see earlier versions of a file, or to set projects on an agent's own pages.
 
 ## Who can open one
 
@@ -33,7 +52,7 @@ This includes a Chief of Staff on a Host runner, which can open every project.
 
 On an SSH Docker runner with Docker inside turned on, we haven't verified this yet.
 
-The API and the Chief of Staff's tools say when an agent with access to a project runs on a Host runner.
+A project's details panel, the API and the Chief of Staff's tools say when an agent with access to a project runs on a Host runner.
 
 ## Creating and changing projects
 
@@ -76,7 +95,7 @@ The folder is made from the name once: in lowercase, keeping letters, numbers an
 
 ## When a project's folder needs repair
 
-"The folder shared/brownie needs repair on the drive. The server log says what's wrong." means that Brownie can't give the project's folder the access it should have. Brownie tries to close the project to its agents until then, and adding or removing an agent fails. If a removal says the agent may still have access, Brownie couldn't confirm that the folder is closed.
+"The folder shared/brownie needs repair on the drive. The server log says what's wrong." means that Brownie can't give the project's folder the access it should have. Brownie tries to close the project to its agents until then. Adding or removing an agent fails, and so does any change to the files from the app. The project's page shows **Can't show the files right now** with that line, and Project details says "Until then, these agents may not have access." If a removal says the agent may still have access, Brownie couldn't confirm that the folder is closed.
 
 The server log says what to fix. Once it is fixed, access comes back by itself. Archiving or terminating an agent still stops its access in the meantime.
 

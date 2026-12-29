@@ -25,7 +25,10 @@ export const filesRoutes: FastifyPluginAsyncZod = async (app) => {
     const agent = await app.store.agentByRef(ref, viewer);
     if (!agent) throw new ApiError(404, "agent_not_found", NO_AGENT_AT_REF);
     // The files are the workspace's: a session shows its owner's folder.
-    return new DriveFiles(app.library.drive, agentFolder(await ownerRef(app.db, agent)));
+    return new DriveFiles(app.library.drive, {
+      kind: "agent",
+      path: agentFolder(await ownerRef(app.db, agent)),
+    });
   };
 
   app.get(

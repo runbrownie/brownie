@@ -14,6 +14,8 @@ export function shouldRetry(failureCount: number, error: unknown): boolean {
     error.status !== 429
   )
     return false;
+  // The page says so at once, and looks again by itself.
+  if (error instanceof ApiError && error.code === "files_unreachable") return false;
   return true;
 }
 

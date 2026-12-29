@@ -126,10 +126,19 @@ export type ReviewKey = keyof typeof REVIEW_SECTION;
 export const isReviewKey = (s: string | null): s is ReviewKey =>
   s !== null && Object.hasOwn(REVIEW_SECTION, s);
 
-/** Where a subject's link goes, as a path (a toast's Open). An agent opens its Chat. Undefined when there is nowhere. */
-export function subjectPath(kind: ActionSubjectKind, subject: string): string | undefined {
+/** Where the link of a row's or a frame's subject goes, as a path (a toast's Open). An agent opens its Chat. Undefined
+ *  when there is nowhere. */
+export function subjectPath({
+  subjectKind,
+  subject,
+  projectId,
+}: {
+  subjectKind: ActionSubjectKind;
+  subject: string;
+  projectId?: string | undefined;
+}): string | undefined {
   const name = encodeURIComponent(subject);
-  switch (kind) {
+  switch (subjectKind) {
     case "agent":
       return `/agents/${name}/chat`;
     case "profile":
@@ -138,8 +147,11 @@ export function subjectPath(kind: ActionSubjectKind, subject: string): string | 
       return `/kits/${name}`;
     case "task":
       return `/tasks/${name}`;
+    // Its page is at its id, and the subject is only its name.
+    case "project":
+      return projectId === undefined ? undefined : `/projects/${encodeURIComponent(projectId)}`;
     default:
-      return listPath(kind);
+      return listPath(subjectKind);
   }
 }
 
@@ -164,9 +176,8 @@ export function listPath(kind: ActionSubjectKind): string | undefined {
       return "/schedules";
     case "task":
       return "/tasks";
-    // Projects have no page yet, so nothing links one.
     case "project":
-      return undefined;
+      return "/projects";
   }
 }
 

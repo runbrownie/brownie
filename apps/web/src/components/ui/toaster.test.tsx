@@ -1,5 +1,5 @@
 import { ApiError } from "@brownie/shared";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { afterAll, afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -137,4 +137,53 @@ test("a toast with the id of one on screen updates it in place, never a second t
   await screen.findByText("Chief of Staff made 2 changes");
   expect(screen.queryByText("Chief of Staff created @qa")).toBeNull();
   expect(screen.getAllByText(/^Chief of Staff/)).toHaveLength(1);
+});
+
+test("a toast with no end stays until its Close button is pressed", async () => {
+  render(<Toaster />);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    act(() => {
+      notify({ text: "Passing by." });
+      notify({ text: "Stays here.", durationMs: Number.POSITIVE_INFINITY });
+    });
+    const kept = (await screen.findByText("Stays here.")).closest("li") as HTMLElement;
+    const passing = (await screen.findByText("Passing by.")).closest("li") as HTMLElement;
+    expect(within(passing).queryByRole("button", { name: "Close" })).toBeNull();
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(screen.queryByText("Passing by.")).toBeNull();
+    expect(kept).toBeInTheDocument();
+    fireEvent.click(within(kept).getByRole("button", { name: "Close" }));
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(screen.queryByText("Stays here.")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a toast with no end runs its action and leaves", async () => {
+  const run = vi.fn();
+  render(<Toaster />);
+  act(() =>
+    notify({
+      text: "Not all of it.",
+      durationMs: Number.POSITIVE_INFINITY,
+      action: { label: "Details", run },
+    }),
+  );
+  await userEvent.click(await screen.findByRole("button", { name: "Details" }));
+  expect(run).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(screen.queryByText("Not all of it.")).toBeNull());
+});
+
+test("after a sign-out, the next user doesn't see a toast that was still there", async () => {
+  const first = render(<Toaster />);
+  act(() => notify({ text: "Alice's toast.", durationMs: Number.POSITIVE_INFINITY }));
+  await screen.findByText("Alice's toast.");
+  resetToasts();
+  first.unmount();
+  render(<Toaster />);
+  act(() => notify({ text: "Bo's toast." }));
+  await screen.findByText("Bo's toast.");
+  expect(screen.queryByText("Alice's toast.")).toBeNull();
 });

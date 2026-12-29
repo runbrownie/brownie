@@ -139,6 +139,8 @@ export type ChatActionActor = z.infer<typeof chatActionActorSchema>;
  * write. `turnId` is the Chief of Staff's turn the write happened in, null when it had none open. `change`, `object`,
  * `target` and `count` are a sensitive row's parts (`actionPartsSchema`); `effect` stays its plain sentence for logs
  * and accessible names. `agents` is who a successful row added to or removed from a project, absent on every other.
+ * `projectId` is the id of a successful row's project, which its page is at whatever it is called now; absent on every
+ * other row and on one stored without it. Only people get it: nothing an agent reads has it.
  */
 export const chatActionSchema = actionPartsSchema.extend({
   verb: z.enum(ACTION_VERBS),
@@ -147,6 +149,7 @@ export const chatActionSchema = actionPartsSchema.extend({
   effect: z.string().nullable(),
   detail: z.string().nullable(),
   agents: z.array(actionAgentSchema).optional(),
+  projectId: z.string().optional(),
   carrierRef: z.string().nullable().optional(),
   failed: z.boolean(),
   reason: z.string().nullable(),

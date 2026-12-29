@@ -136,12 +136,12 @@ export function ColourField({
           ref={group}
           role="radiogroup"
           aria-labelledby="field-color-legend"
-          className="flex items-center gap-2"
+          className="flex items-center gap-2 max-[16rem]:flex-wrap"
           onClick={onClick}
           onKeyDown={onKeyDown}
         >
           <Swatch option={AUTO} agentRef={agentRef} checked={value === null} />
-          <div className="grid grid-cols-6 gap-0">
+          <div className="grid grid-cols-6 gap-0 max-[16rem]:grid-cols-3">
             {HUES.map((o) => (
               <Swatch key={o.value} option={o} agentRef={agentRef} checked={value === o.value} />
             ))}

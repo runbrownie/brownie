@@ -2027,6 +2027,22 @@ describe("a folder that isn't at its place", () => {
     },
   );
 
+  test.each(both)(
+    "%s: ten requests to put it back run one job, and a later one runs again",
+    async (which) => {
+      const { drive, acl, path, who, stored, whole } = await placed(which);
+      const id = await stored();
+      for (let round = 0; round < 2; round++) {
+        await drive.move(path, AWAY);
+        listed.splice(0);
+        for (let i = 0; i < 10; i++) acl.putBack(who.id);
+        await acl.attempt([]);
+        await whole(id);
+        expect(listed.filter((at) => at === path)).toHaveLength(1);
+      }
+    },
+  );
+
   describe("something else is at its place", () => {
     test.each(
       both.flatMap((which) =>

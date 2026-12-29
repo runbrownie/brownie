@@ -33,10 +33,12 @@ export function PageHeader({
   /** The title is data (an agent or task name): it truncates down to a 4rem floor. A static title never shrinks. */
   titleFromData?: boolean;
   /** The header may take a second line: an item that can't fit (a view switch at 200% text on a phone) moves
-   *  under the title with an `@max-` container variant (order-last, basis-full) instead of painting over its neighbours. */
-  wrap?: boolean;
+   *  under the title with an `@max-` container variant (order-last, basis-full) instead of painting over its neighbours.
+   *  "large-text" takes it only under 16rem (large text on a phone): wider, the header stays one line and a data title
+   *  truncates beside the actions. */
+  wrap?: boolean | "large-text";
   /** The actions may wrap onto their own line and break between themselves, so labelled actions beside a wide sidebar
-   *  (200% text at tablet widths) never push the page sideways. Only meaningful with `wrap`. */
+   *  (200% text at tablet widths) never push the page sideways. Only meaningful with `wrap`, and applies where it does. */
   wrapActions?: boolean;
   /** The `<header>` element, for a popover that anchors to the whole header. */
   headerRef?: Ref<HTMLElement>;
@@ -52,14 +54,18 @@ export function PageHeader({
           // so the 3rem row keeps its size below it. Border-box, so the inset is added to the height, not taken from it.
           "@container flex shrink-0 items-center gap-2 border-b px-4 md:px-6",
           // One line of 40px touch controls, the padding and the rule make the same 3rem as an unwrapped header.
-          wrap
+          wrap === true
             ? "min-h-[calc(3rem_+_var(--safe-top))] flex-wrap gap-y-1 pt-[calc(0.25rem_+_var(--safe-top))] pb-[calc(0.25rem_-_1px)]"
             : "h-[calc(3rem_+_var(--safe-top))] pt-[var(--safe-top)]",
+          wrap === "large-text" &&
+            "max-[16rem]:h-auto max-[16rem]:min-h-[calc(3rem_+_var(--safe-top))] max-[16rem]:flex-wrap max-[16rem]:gap-y-1 max-[16rem]:pt-[calc(0.25rem_+_var(--safe-top))] max-[16rem]:pb-[calc(0.25rem_-_1px)]",
         )}
       >
         <NavTrigger />
         {leading}
         <h1
+          // A name reads in its own direction, so one that is cut keeps its start.
+          dir="auto"
           className={cn(
             "font-heading text-base leading-5 font-semibold tracking-[-0.01em]",
             // Give-way order: the meta name (it never takes room from the title), then a data title (to a
@@ -87,7 +93,11 @@ export function PageHeader({
           <div
             className={cn(
               "ml-auto flex items-center gap-2",
-              wrapActions ? "min-w-0 flex-wrap justify-end" : "shrink-0",
+              !wrapActions
+                ? "shrink-0"
+                : wrap === "large-text"
+                  ? "shrink-0 max-[16rem]:min-w-0 max-[16rem]:shrink max-[16rem]:flex-wrap max-[16rem]:justify-end"
+                  : "min-w-0 flex-wrap justify-end",
               COARSE_ICON_GROUP,
             )}
           >

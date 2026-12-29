@@ -1,4 +1,10 @@
+import { act, renderHook } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
+import {
+  changeAgent,
+  useAgentChanges,
+  useChangesOnScreen,
+} from "@/features/projects/agent-changes";
 import { signOut } from "@/features/session/sign-out";
 import { authClient } from "@/lib/auth-client";
 import { frameToken, setFrameToken } from "@/lib/auth-transport";
@@ -40,6 +46,35 @@ test("signing out forgets the previous user's principals, agents and chats, so t
     .getAll()
     .map((q) => q.queryKey);
   expect(left).toEqual([["session"]]);
+});
+
+test("signing out forgets the changes of a project's agents, on their way or failed", async () => {
+  const qc = createQueryClient({ queries: { retry: false } });
+  const [ada, dev] = ["ada", "dev"].map((handle) => ({
+    ref: refFor(handle),
+    handle,
+    name: handle,
+  }));
+  if (!ada || !dev) throw new Error("no agents");
+  mockApi({
+    [`PUT /api/projects/p1/agents/${ada.ref}`]: () =>
+      json({ error: { code: "internal", message: "boom" } }, 500),
+    [`PUT /api/projects/p1/agents/${dev.ref}`]: () => new Promise(() => {}),
+    "GET /api/me": () => json({ error: { code: "unauthorized", message: "no" } }, 401),
+  });
+  const { result } = renderHook(() => {
+    useChangesOnScreen("p1", true);
+    return useAgentChanges("p1");
+  });
+  await act(() => changeAgent(qc, "p1", "add", ada));
+  act(() => void changeAgent(qc, "p1", "add", dev));
+  expect([...result.current.failed.keys()]).toEqual([ada.ref]);
+  expect([...result.current.running.keys()]).toEqual([dev.ref]);
+
+  await act(() => signOut(qc));
+  expect(result.current.failed.size).toBe(0);
+  expect(result.current.running.size).toBe(0);
+  expect(result.current.said).toBe("");
 });
 
 const signedOutSent = (shell: ReturnType<typeof embedShell>) =>

@@ -8,6 +8,7 @@ import {
   type DriveClient,
   type DriveEntry,
   DriveError,
+  type FileChange,
 } from "../client.ts";
 
 const MAX_SEGMENT_BYTES = 255;
@@ -130,6 +131,10 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
     list.push({ at: Date.now(), body });
     versions.set(p, list);
   };
+  /** Every change of a file, oldest first; a move has both its paths. */
+  const log: { op: FileChange; paths: string[]; at: string }[] = [];
+  const logged = (op: FileChange, ...paths: string[]) =>
+    log.push({ op, paths, at: new Date().toISOString() });
   const entry = (p: string): DriveEntry | undefined => {
     const f = files.get(p);
     if (f)
@@ -178,6 +183,7 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
     p: string,
     body: Buffer,
     o?: { ifMatch?: string; ifNoneMatch?: "*"; executable?: boolean },
+    op?: FileChange,
   ) => {
     checkName(p);
     if (body.length > DRIVE_MAX_BYTES) throw new DriveError(413, "too_large", DRIVE_TOO_LARGE);
@@ -195,6 +201,7 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
     files.set(p, f);
     mkdirs(p);
     record(p, body);
+    logged(op ?? (cur ? "write" : "create"), p);
     return etagOf(f);
   };
 
@@ -226,6 +233,12 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
       }
       return out;
     },
+    async lastChange(asked, ops) {
+      const p = at(asked);
+      return log.findLast(
+        (c) => ops.includes(c.op) && c.paths.some((path) => path === p || under(path, p)),
+      )?.at;
+    },
     async read(p) {
       const f = files.get(at(p));
       return f ? { body: f.body, etag: etagOf(f) } : undefined;
@@ -251,6 +264,7 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
       const [from, to] = [at(askedFrom), at(askedTo)];
       if (!entry(from)) throw notFound();
       if (entry(to)) throw alreadyExists();
+      logged("move", from, to);
       const f = files.get(from);
       if (f) {
         files.delete(from);
@@ -292,6 +306,7 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
       const p = at(asked);
       if (!files.delete(p)) return;
       record(p, null);
+      logged("delete", p);
       // The file's own list goes with it.
       acls.delete(p);
     },
@@ -301,6 +316,7 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
         if (under(k, p)) {
           files.delete(k);
           record(k, null);
+          logged("delete", k);
         }
       }
       for (const k of [...links.keys()]) if (under(k, p)) links.delete(k);
@@ -367,7 +383,7 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
         return body ? [[k, body] as const] : [];
       });
       if (back.length === 0) throw notFound();
-      for (const [k, body] of back) put(k, Buffer.from(body));
+      for (const [k, body] of back) put(k, Buffer.from(body), undefined, "restore");
     },
   };
 
@@ -472,6 +488,7 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
       stat: (p) => drive.stat(p),
       list: (p) => drive.list(p),
       find: (ids) => drive.find(ids),
+      lastChange: (p, ops, o) => drive.lastChange(p, ops, o),
       async read(p) {
         check(p);
         return drive.read(p);

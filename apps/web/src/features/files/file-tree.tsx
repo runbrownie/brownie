@@ -8,8 +8,9 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { visibleControls } from "@/components/untrusted-text";
 import { folderQuery } from "@/features/files/api";
+import { filesUnavailable } from "@/features/files/files-unavailable";
 import { formatCount } from "@/features/files/format";
-import { ancestorsOf, joinPath, segmentsOf } from "@/features/files/paths";
+import { ancestorsOf, joinPath, segmentsOf, shownTarget } from "@/features/files/paths";
 import { useFileRoot } from "@/features/files/root";
 import { sortEntries } from "@/features/files/sort-entries";
 import { useTreeKeys, type VisibleRow } from "@/features/files/use-tree-keys";
@@ -29,6 +30,9 @@ type Tree = {
 const MAX_INDENT_LEVELS = 8;
 const indent = (level: number) => 8 + (Math.min(level, MAX_INDENT_LEVELS) - 1) * 16;
 
+/** A folder's rows as last read, but for a root none of whose files can be shown: that folder couldn't load. */
+const listingOf = (r: Result | undefined) => (filesUnavailable(r?.error) ? undefined : r?.data);
+
 const childPath = (folder: string, name: string) => joinPath([...segmentsOf(folder), name]);
 
 /** The rows on screen, in order: what the keyboard walks. */
@@ -38,7 +42,7 @@ function visibleRows(
   results: ReadonlyMap<string, Result>,
   out: VisibleRow[] = [],
 ): VisibleRow[] {
-  for (const e of sortEntries(results.get(folder)?.data?.entries ?? [])) {
+  for (const e of sortEntries(listingOf(results.get(folder))?.entries ?? [])) {
     const path = childPath(folder, e.name);
     const isFolder = e.kind === "folder";
     const isOpen = isFolder && expanded.has(path);
@@ -169,11 +173,12 @@ function TreeGroup({
   const pad = indent(level);
   const body = (() => {
     if (!result || (result.isPending && !result.data)) return <LoadingRow pad={pad} />;
-    if (!result.data)
+    const shown = listingOf(result);
+    if (!shown)
       return (
         <ErrorRow pad={pad} retrying={result.isFetching} onRetry={() => void result.refetch()} />
       );
-    const { entries, total } = result.data;
+    const { entries, total } = shown;
     if (total === 0) return <NoteRow pad={pad}>Empty</NoteRow>;
     return (
       <>
@@ -242,7 +247,10 @@ function TreeEntry({
 const linkLabel = (e: FileEntry): string | undefined => {
   const name = visibleControls(e.name);
   if (e.kind === "broken") return `${name}, link, target missing`;
-  if (e.isLink) return `${name}, link to ${visibleControls(e.linkTarget ?? "")}`;
+  if (e.isLink)
+    return e.linkTarget === undefined
+      ? `${name}, link`
+      : `${name}, link to ${shownTarget(e.linkTarget)}`;
   return undefined;
 };
 

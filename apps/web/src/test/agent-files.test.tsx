@@ -2,11 +2,10 @@ import { EditorView } from "@codemirror/view";
 import { focusManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { resetToasts } from "@/components/ui/toaster";
 import { openFileQuery } from "@/features/files/api";
 import { workspaceRoot } from "@/features/files/workspace-root";
+import { clearToasts } from "@/test/clear-toasts";
 import { mintLinks, mintRequests } from "@/test/fake-links";
 import { entry, filesApi, imageFile, listing, opaqueFile, textFile } from "@/test/files-fixtures";
 import { type Handler, json, mockApi } from "@/test/mock-api";
@@ -231,7 +230,7 @@ test("a link's target shows under the path", async () => {
   mockApi({ ...agentRoutes(), ...filesApi({ "": linked }, {}) });
   renderApp(`/agents/${ref}/files`, alice);
   expect(
-    await screen.findByText((_, el) => el?.tagName === "P" && el.textContent === "→ /home/u/p"),
+    await screen.findByText((_, el) => el?.tagName === "P" && el.textContent === "→ home/u/p"),
   ).toBeInTheDocument();
 });
 
@@ -474,7 +473,7 @@ test("a broken link says its target is missing", async () => {
   const dir = listing("", [entry("dead", "broken", { isLink: true, linkTarget: "/gone/away" })]);
   mockApi({ ...agentRoutes(), ...filesApi({ "": dir }, {}) });
   renderApp(`/agents/${ref}/files/dead`, alice);
-  expect(await screen.findByText("Link target missing: /gone/away")).toBeInTheDocument();
+  expect(await screen.findByText("Link target missing: gone/away")).toBeInTheDocument();
   expect(screen.queryByText("Nothing at this path")).toBeNull();
   expect(screen.queryByRole("button", { name: /Download/ })).toBeNull();
 });
@@ -726,7 +725,7 @@ test("a link row is named with its target", async () => {
   });
   renderApp(`/agents/${ref}/files`, alice);
   expect(
-    await screen.findByRole("treeitem", { name: "outside, link to /tmp/x" }),
+    await screen.findByRole("treeitem", { name: "outside, link to tmp/x" }),
   ).toBeInTheDocument();
 });
 
@@ -1654,7 +1653,7 @@ test("a link target with a right-to-left override shows it as a visible token", 
   const linked = { ...root, linkTarget: "/tmp/a‮b" };
   mockApi({ ...agentRoutes(), ...filesApi({ "": linked }, {}) });
   renderApp(`/agents/${ref}/files`, alice);
-  expect(await screen.findByText("/tmp/a⟨U+202E⟩b")).toBeInTheDocument();
+  expect(await screen.findByText("tmp/a⟨U+202E⟩b")).toBeInTheDocument();
 });
 
 test("in the drill layout a folder's row says Folder and a file's says its size", async () => {
@@ -1821,10 +1820,7 @@ test("a .txt file has no View control", async () => {
 });
 
 describe("the Download button of a signed link", () => {
-  afterEach(() => {
-    resetToasts();
-    toast.dismiss();
-  });
+  afterEach(clearToasts);
   const downloadMint = (urls: unknown) =>
     (urls as { urls: string[] }).urls.some((u) => u.includes("download=1"));
   /** A mint of the download's link that answers only when `release` is called; other links mint at once. */

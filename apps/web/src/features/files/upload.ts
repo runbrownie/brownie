@@ -2,18 +2,18 @@ import { ApiError, uploadedFileSchema } from "@brownie/shared";
 import { segmentsOf } from "@/features/files/paths";
 import { authHeaders } from "@/lib/auth-transport";
 
-const url = (path: string) =>
-  ["/api/team-files", ...segmentsOf(path).map(encodeURIComponent)].join("/");
-
-/** A raw upload with progress; a refusal rejects with an `ApiError` carrying the server's code and message. */
-export function uploadToTeam(
+/** A raw upload with progress to `path` under `base`, the root's files route; a refusal rejects with an `ApiError`
+ *  carrying the server's code and message. */
+export function uploadFile(
+  base: string,
   path: string,
   file: File,
   o: { replace: boolean; onProgress?(sent: number): void },
 ): Promise<void> {
+  const url = [base, ...segmentsOf(path).map(encodeURIComponent)].join("/");
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("PUT", `${url(path)}${o.replace ? "?replace=1" : ""}`);
+    xhr.open("PUT", `${url}${o.replace ? "?replace=1" : ""}`);
     xhr.withCredentials = false;
     for (const [name, value] of Object.entries(authHeaders())) xhr.setRequestHeader(name, value);
     xhr.setRequestHeader("content-type", "application/octet-stream");

@@ -61,10 +61,12 @@ function write(kind: Kind, v: MarkdownView) {
   for (const l of listeners) l();
 }
 
-/** How markdown files show, remembered per browser for each kind of root: Source in editable roots, Rendered in
- *  read-only ones, until the user picks (localStorage "bwn-markdown-view-editable" / "-readonly"); synced across tabs. */
-export function useMarkdownView(): [MarkdownView, (v: MarkdownView) => void] {
-  const kind: Kind = useFileRoot().save ? "editable" : "readonly";
+/** How markdown files show, remembered per browser for each kind: Source for editable files, Rendered for
+ *  read-only ones (`readOnly`, or a root that can't save), until the user picks (localStorage
+ *  "bwn-markdown-view-editable" / "-readonly"); synced across tabs. */
+export function useMarkdownView(readOnly = false): [MarkdownView, (v: MarkdownView) => void] {
+  const { save } = useFileRoot();
+  const kind: Kind = save && !readOnly ? "editable" : "readonly";
   const view = useSyncExternalStore(
     subscribe,
     () => read(kind),

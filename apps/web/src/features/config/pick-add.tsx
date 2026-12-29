@@ -27,6 +27,8 @@ export function PickAddMany({
   onPick,
   refusalExtra,
   onHighlight,
+  said: outcome,
+  onOpenChange,
 }: {
   slot: AddSlot;
   label: string;
@@ -51,6 +53,9 @@ export function PickAddMany({
   refusalExtra?: (value: string, accept: () => void) => ReactNode;
   /** The option under the highlight (hover or arrow keys) while open; "" when none or right after a pick. */
   onHighlight?: (value: string) => void;
+  /** For adds that take time: the live region says this, and a pick by itself isn't announced as added. */
+  said?: string;
+  onOpenChange?: (open: boolean) => void;
 }) {
   // `picked` may be a fresh array each render (the draft is read tolerantly): its joined names are the key.
   const key = picked.join("\0");
@@ -89,16 +94,17 @@ export function PickAddMany({
   };
   const addRef = useRef(add);
   addRef.current = add;
+  const waits = outcome !== undefined;
   const multiple = useMemo(
     () => ({
       added,
-      announce: setSaid,
+      announce: waits ? () => {} : setSaid,
       groupRows,
       noun,
       remove,
       addMany: (values: string[]) => addRef.current(values),
     }),
-    [added, groupRows, noun, remove],
+    [added, groupRows, noun, remove, waits],
   );
   return (
     <>
@@ -132,14 +138,16 @@ export function PickAddMany({
         onOpen={() => {
           setSaid("");
           setRefused("");
+          onOpenChange?.(true);
         }}
         onClose={() => {
+          onOpenChange?.(false);
           if (last.current !== undefined) slot.reveal(last.current);
           last.current = undefined;
         }}
       />
       <span role="status" className="sr-only">
-        {said}
+        {outcome ?? said}
       </span>
     </>
   );

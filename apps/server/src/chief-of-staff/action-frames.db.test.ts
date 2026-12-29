@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { schema } from "@brownie/db";
 import { createFakeClaude } from "@brownie/harness/testing";
-import { and, eq } from "drizzle-orm";
+import type { ChatAction, ChatPage } from "@brownie/shared";
+import { and, asc, eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import WebSocket from "ws";
+import { EventStore } from "../agents/event-store.ts";
 import { callTool } from "../mcp/testing/mcp-client.ts";
 import { agentActor } from "../principals/agent-actor.ts";
 import { makeTestApp, TEST_ORIGIN } from "../test/helpers.ts";
@@ -327,6 +329,155 @@ test.each(["project_agents_added", "project_agents_removed"] as const)(
     expect(entry).toMatchObject({ agents: (stored as { agents: unknown }).agents });
   },
 );
+
+/** The stored rows and the owner's chat entries about projects, oldest first. */
+async function projectRows() {
+  const rows = await t.db
+    .select({ action: schema.messages.action })
+    .from(schema.messages)
+    .where(and(eq(schema.messages.notice, "chat_action"), eq(schema.messages.fromId, chiefId)))
+    .orderBy(asc(schema.messages.createdAt), asc(schema.messages.id));
+  const chat = await t.app.inject({
+    method: "GET",
+    url: `/api/agents/${chiefRef}/chat`,
+    headers: { cookie: owner.cookie },
+  });
+  return {
+    stored: rows.map((r) => r.action as ChatAction).filter((a) => a.subjectKind === "project"),
+    entries: chat
+      .json<ChatPage>()
+      .entries.flatMap((e) => (e.kind === "action" && e.subjectKind === "project" ? [e] : [])),
+  };
+}
+const projectId = async (name: string) =>
+  (await t.app.projects.list()).projects.find((p) => p.name === name)?.id as string;
+
+test("a project's rows and its owner's frames carry its id, through a rename and a reused name", async () => {
+  const mine = await connect(owner.cookie);
+  const theirs = await connect(other.cookie);
+  await t.seedAgent({ handle: "atlas-dev" });
+  const start = (await projectRows()).stored.length;
+  await call("create_project", { name: "Atlas" });
+  const first = await projectId("Atlas");
+  await call("add_to_project", { project: "Atlas", agents: ["@atlas-dev"] });
+  await call("remove_from_project", { project: "Atlas", agent: "@atlas-dev" });
+  await call("update_project", { project: "Atlas", name: "Borealis" });
+  await call("create_project", { name: "Atlas" });
+  const second = await projectId("Atlas");
+  expect(second).not.toBe(first);
+
+  const wanted = [
+    ["project_created", "Atlas", first],
+    ["project_agents_added", "Atlas", first],
+    ["project_agents_removed", "Atlas", first],
+    ["project_updated", "Borealis", first],
+    ["project_created", "Atlas", second],
+  ];
+  const { stored, entries } = await projectRows();
+  expect(stored.slice(start).map((a) => [a.verb, a.subject, a.projectId])).toEqual(wanted);
+  expect(entries.slice(-5).map((e) => [e.verb, e.subject, e.projectId])).toEqual(wanted);
+  expect(entries.slice(-5).map((e) => e.subjectExists)).toEqual(Array(5).fill(true));
+  await settled(mine, theirs);
+  expect(orgActions(mine).map((f) => [f.action, f.subject, f.projectId])).toEqual(wanted);
+  expect(orgActions(theirs)).toEqual([]);
+
+  // Archived, the first one is gone from its own rows only.
+  await t.db
+    .update(schema.projects)
+    .set({ archivedAt: new Date() })
+    .where(eq(schema.projects.id, first));
+  expect((await projectRows()).entries.slice(-5).map((e) => e.subjectExists)).toEqual([
+    false,
+    false,
+    false,
+    false,
+    true,
+  ]);
+});
+
+test("a refused project change has no id, also when its name matched a project", async () => {
+  await call("create_project", { name: "Comet" });
+  const r = await callTool(url, chiefToken, "add_to_project", {
+    project: "Comet",
+    agents: ["@nobody-here"],
+  });
+  expect(r.isError).toBe(true);
+  // Nor when the caller gives one.
+  await t.app.orgActions.emit(await agentActor(t.db, chiefId), {
+    verb: "project_updated",
+    subjectKind: "project",
+    subject: "Comet",
+    projectId: await projectId("Comet"),
+    failed: true,
+    reason: "No.",
+  });
+  const { stored, entries } = await projectRows();
+  for (const rows of [stored.slice(-2), entries.slice(-2)]) {
+    expect(rows.map((a) => [a.subject, a.failed])).toEqual([
+      ["Comet", true],
+      ["Comet", true],
+    ]);
+    for (const a of rows) expect(a).not.toHaveProperty("projectId");
+  }
+});
+
+test("a row stored without a project's id reads without one", async () => {
+  await call("create_project", { name: "Ember" });
+  const actor = await agentActor(t.db, chiefId);
+  // One row names no project there is, the other a live one.
+  for (const subject of ["Before ids", "Ember"])
+    await t.app.orgActions.emit(actor, {
+      verb: "project_updated",
+      subjectKind: "project",
+      subject,
+    });
+  const { stored, entries } = await projectRows();
+  expect(entries.slice(-2)).toMatchObject([
+    { subject: "Before ids", subjectExists: false },
+    { subject: "Ember", subjectExists: true },
+  ]);
+  for (const row of [...stored.slice(-2), ...entries.slice(-2)])
+    expect(row).not.toHaveProperty("projectId");
+});
+
+test("no agent reads a project's id: tool answers, notes and a session read", async () => {
+  const dev = await t.seedAgent({ handle: "delta-dev" });
+  await t.db.update(schema.agents).set({ reportsTo: chiefId }).where(eq(schema.agents.id, dev.id));
+  const devToken = t.app.agentTokens.mint(dev.id).token;
+  const answers: unknown[] = [
+    await call("create_project", { name: "Delta", agents: ["@delta-dev"] }),
+    await call("update_project", { project: "Delta", description: "South." }),
+    await call("remove_from_project", { project: "Delta", agent: "@delta-dev" }),
+    await call("add_to_project", { project: "Delta", agents: ["@delta-dev"] }),
+    await call("list_projects", {}),
+  ];
+  const listed = await callTool(url, devToken, "list_projects", {});
+  // The report's session holds that call and its answer, which the Chief of Staff asks for.
+  const store = new EventStore(t.db);
+  await store.append(dev.id, null, {
+    type: "tool_call",
+    callId: "projects-1",
+    name: "mcp__brownie__list_projects",
+    input: {},
+    args: { op: "mcp", server: "brownie", tool: "list_projects", arguments: {} },
+  });
+  await store.append(dev.id, null, {
+    type: "tool_result",
+    callId: "projects-1",
+    isError: false,
+    text: listed.content[0]?.text ?? "",
+  });
+  const session = await call("read_session", { agent: "@delta-dev", results: ["projects-1"] });
+  expect(session.results[0].text).toContain("Delta");
+  answers.push(listed, session);
+  const id = await projectId("Delta");
+  const toDev = () => t.db.select().from(schema.messages).where(eq(schema.messages.toId, dev.id));
+  await vi.waitFor(async () => expect((await toDev()).length).toBeGreaterThan(0));
+  const read = JSON.stringify([answers, await toDev()]);
+  expect(read).toContain("Delta");
+  expect(read).not.toContain(id);
+  expect(read).not.toContain("projectId");
+});
 
 test("GET /api/messages/:id of a chat_action row is the owner's only; anyone else gets 404", async () => {
   await t.app.orgActions.emit(await agentActor(t.db, chiefId), {

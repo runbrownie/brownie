@@ -55,10 +55,10 @@ afterAll(() => t.close());
 /** Notes and the README have their own tests. */
 const notes = { added: async () => {}, removed: async () => {}, changed: async () => {} };
 
-function setup() {
+function setup(o: { blockedChanged?: (id: string) => void } = {}) {
   const drive = createFakeDrive({ timeoutMs: TIMEOUT });
   const log = { warn: vi.fn(), error: vi.fn() };
-  const acl = new AclSync({ db: t.db, drive, log });
+  const acl = new AclSync({ db: t.db, drive, log, ...o });
   syncs.push(acl);
   /** The ids of each `changed`. */
   const changes: string[][] = [];
@@ -139,6 +139,17 @@ async function timeouts<T>(drive: Fake, p: Promise<T>): Promise<T> {
     await vi.advanceTimersByTimeAsync(TIMEOUT);
   }
   return p;
+}
+
+/** Until the test ends, no agent can be taken off a project in the database. */
+async function refuseDeletes() {
+  await t.sql`create function no_delete() returns trigger language plpgsql as
+    $$ begin raise exception 'no delete'; end $$`;
+  await t.sql`create trigger no_delete before delete on project_agents
+    for each row execute function no_delete()`;
+  onTestFinished(async () => {
+    await t.sql`drop function no_delete cascade`;
+  });
 }
 
 /** The project's folder is away, and something else is at its place. */
@@ -319,6 +330,21 @@ describe("creating a project", () => {
   });
 });
 
+test("creating: agents that couldn't be added, nor taken off again, are on the project and not in notAdded", async () => {
+  const { drive, service } = setup();
+  const a = await agent();
+  const { setAcl } = drive;
+  drive.setAcl = async (path, entries) => {
+    if (entries.length > 0) throw refused();
+    return setAcl(path, entries);
+  };
+  await refuseDeletes();
+  const { project, notAdded } = await service.create(by, { name: "Brownie", agentIds: [a] });
+  expect(await assigned(project.id)).toEqual([a]);
+  expect(project.agents.map((x) => x.ref)).toEqual([testRef(a)]);
+  expect(notAdded).toEqual([]);
+});
+
 describe("what is refused", () => {
   test.each([
     ["  ", "project_name_empty", "Give the project a name."],
@@ -400,6 +426,19 @@ describe("what is refused", () => {
     await service.update(by, project.id, { description: "" });
     const again = await service.update(by, project.id, { description: labelled });
     expect(again.description).toBe(saved);
+  });
+
+  test.each([
+    ["white space", " \u3000\n"],
+    ["invisible characters", "\u200b\u2060 \ufeff\u00ad"],
+    ["joiners and variation selectors", "\u200d\ufe0f"],
+    ["empty Braille cells", "\u2800 \u2800"],
+  ])("a description of only %s is saved as none, on create and update", async (_, description) => {
+    const { service } = setup();
+    const { project } = await service.create(by, { name: "Brownie", description });
+    expect(project.description).toBe("");
+    await service.update(by, project.id, { description: "Text" });
+    expect((await service.update(by, project.id, { description })).description).toBe("");
   });
 
   test.each<[string, () => Promise<string>, object]>([
@@ -567,13 +606,7 @@ describe("adding and removing agents", () => {
       if (path === "/shared/brownie") lists.push(entries.length);
       return setAcl(path, entries);
     };
-    await t.sql`create function no_delete() returns trigger language plpgsql as
-      $$ begin raise exception 'no delete'; end $$`;
-    await t.sql`create trigger no_delete before delete on project_agents
-      for each row execute function no_delete()`;
-    onTestFinished(async () => {
-      await t.sql`drop function no_delete cascade`;
-    });
+    await refuseDeletes();
 
     const error = await service.removeAgent(by, project.id, a).catch((err) => err);
     expect(error).not.toHaveProperty("status");
@@ -607,13 +640,7 @@ describe("adding and removing agents", () => {
         throw refused();
       },
     );
-    await t.sql`create function no_delete() returns trigger language plpgsql as
-      $$ begin raise exception 'no delete'; end $$`;
-    await t.sql`create trigger no_delete before delete on project_agents
-      for each row execute function no_delete()`;
-    onTestFinished(async () => {
-      await t.sql`drop function no_delete cascade`;
-    });
+    await refuseDeletes();
 
     const error = await service.addAgents(by, project.id.toUpperCase(), [a]).catch((err) => err);
     expect(String(error.cause)).toContain("no delete");
@@ -661,6 +688,19 @@ describe("adding and removing agents", () => {
     expect(await service.ofAgent(dev)).toEqual([
       { id: project.id, name: "Brownie", folder: "brownie", description: "", blocked: true },
     ]);
+  });
+
+  test("a project that becomes blocked while an agent is added is told once the agent is off it again", async () => {
+    /** Who was assigned when it was told. */
+    const seen: Promise<string[]>[] = [];
+    const { drive, service } = setup({ blockedChanged: (id) => seen.push(assigned(id)) });
+    const [dev, penny] = [await agent("dev"), await agent("penny")];
+    const { project } = await service.create(by, { name: "Brownie", agentIds: [dev] });
+    await block(drive, "brownie");
+    await expect(service.addAgents(by, project.id, [penny])).rejects.toMatchObject({
+      code: "project_blocked",
+    });
+    expect(await Promise.all(seen)).toEqual([[dev]]);
   });
 
   test("a project known to be blocked refuses a new agent before saving it, and takes it once the folder is repaired", async () => {

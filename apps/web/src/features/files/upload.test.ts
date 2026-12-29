@@ -1,6 +1,6 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { ZodError } from "zod";
-import { uploadToTeam } from "./team-upload";
+import { uploadFile } from "./upload";
 
 /** An XMLHttpRequest that answers `status` with `body` once sent. */
 function fakeXhr(status: number, body: string) {
@@ -32,6 +32,8 @@ afterEach(() => vi.unstubAllGlobals());
 test("an upload whose answer isn't an uploaded file rejects instead of hanging", async () => {
   vi.stubGlobal("XMLHttpRequest", fakeXhr(200, JSON.stringify({ unexpected: true })));
   await expect(
-    uploadToTeam("report.pdf", new File(["x"], "report.pdf"), { replace: false }),
+    uploadFile("/api/projects/everyone/files", "report.pdf", new File(["x"], "report.pdf"), {
+      replace: false,
+    }),
   ).rejects.toBeInstanceOf(ZodError);
 });

@@ -1,6 +1,7 @@
 import type { OpenFile as Opened } from "@brownie/shared";
 import { DownloadCard } from "@/features/files/download-card";
 import { FileStrip } from "@/features/files/file-strip";
+import { EveryoneNote } from "@/features/files/generated-note";
 import { ImageFile } from "@/features/files/image-file";
 import { nameOf } from "@/features/files/paths";
 import { useFileRoot } from "@/features/files/root";
@@ -25,11 +26,15 @@ export function OpenFile({
     runsCode: file.executable === true,
   };
   const download = root.rawPath(path, true);
+  const note = file.readOnly === "link" && (
+    <EveryoneNote what="file" path={file.everyonePath ?? ""} />
+  );
   switch (view.kind) {
     case "image":
       return (
         <>
           <FileStrip {...facts} download={download} dims={`${view.width} × ${view.height}`} />
+          {note}
           <ImageFile path={path} name={name} />
         </>
       );
@@ -38,6 +43,7 @@ export function OpenFile({
       return (
         <>
           <FileStrip {...facts} download={download} />
+          {note}
           <ImageFile path={path} name={name} plate />
         </>
       );
@@ -45,6 +51,7 @@ export function OpenFile({
       return (
         <>
           <FileStrip {...facts} />
+          {note}
           <DownloadCard name={name} tooLarge={view.tooLarge} path={download} />
         </>
       );

@@ -121,7 +121,7 @@ export function TreeSkeleton() {
 
 export function PaneSkeleton() {
   return (
-    <div className="grid min-w-0 flex-1 content-start gap-3">
+    <div data-pane-loading className="grid min-w-0 flex-1 content-start gap-3">
       <Skeleton className="h-10" />
       <Skeleton className="h-64" />
     </div>

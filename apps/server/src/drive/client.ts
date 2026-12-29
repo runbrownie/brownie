@@ -54,6 +54,9 @@ export const noAnswer = (e: unknown): boolean =>
 export const isOutsideFolder = (e: unknown): boolean =>
   e instanceof DriveError && e.code === "outside_folder";
 
+/** The kinds of change that people make to files: a list, an anchor or a link isn't one. */
+export type FileChange = "create" | "write" | "edit" | "move" | "delete" | "restore";
+
 export interface DriveClient {
   /** The same drive for one principal's action: what it changes there is recorded as theirs. */
   as(principalId: string): DriveClient;
@@ -62,6 +65,15 @@ export interface DriveClient {
   list(path: string): Promise<DriveEntry[]>;
   /** What has these ids now, wherever it is, by id. An id the drive no longer has is left out. */
   find(ids: string[]): Promise<Map<string, DriveEntry>>;
+  /**
+   * When the newest change of these kinds in the folder was, at any depth, as ISO in UTC. A move counts where it came from
+   * and where it went. Once `signal` aborts nothing more is asked, and the call fails with its reason.
+   */
+  lastChange(
+    path: string,
+    ops: FileChange[],
+    o?: { signal?: AbortSignal },
+  ): Promise<string | undefined>;
   read(path: string): Promise<{ body: Buffer; etag: string } | undefined>;
   readStream(
     path: string,
@@ -97,13 +109,17 @@ export interface DriveClient {
   setAnchor(path: string, history: "on" | "off"): Promise<void>;
   restore(path: string, at: Date): Promise<void>;
   /**
-   * This drive with a token for `folders` only: any other path is refused (403 `outside_folder`). `stat`, `list`
-   * and `find` are this client's own. `link`'s token also covers its target. It goes together with `as`, in either order.
+   * This drive with a token for `folders` only: any other path is refused (403 `outside_folder`). `stat`, `list`,
+   * `find` and `lastChange` are this client's own. `link`'s token also covers its target. It goes together with `as`, in
+   * either order.
    */
   within(folders: readonly string[]): DriveClient;
 }
 
 type EntryMeta = components["schemas"]["EntryMeta"];
+
+/** The drive's own form may carry an offset or microseconds: the API's is always ISO in UTC, to the millisecond. */
+const isoTime = (raw: string) => new Date(raw).toISOString();
 
 const toEntry = (m: EntryMeta): DriveEntry => ({
   id: m.node_id ?? null,
@@ -112,8 +128,7 @@ const toEntry = (m: EntryMeta): DriveEntry => ({
   kind: m.kind,
   size: m.size_bytes ?? null,
   etag: m.etag ?? "",
-  // The drive's own form may carry an offset or microseconds: the API's is always ISO in UTC, to the millisecond.
-  modifiedAt: m.modified_at ? new Date(m.modified_at).toISOString() : "",
+  modifiedAt: m.modified_at ? isoTime(m.modified_at) : "",
   canWrite: m.can_write,
   linkTarget: m.link_target ?? null,
   executable: m.executable === true,
@@ -209,6 +224,8 @@ function driveClient(
       timeoutMs?: number;
       /** What the token covers besides the client's folders. */
       alsoCovers?: string;
+      /** Ends the call before its time limit does. */
+      signal?: AbortSignal;
     } = {},
   ): Promise<Response> => {
     const { alsoCovers } = init;
@@ -228,12 +245,16 @@ function driveClient(
         : (Readable.from(init.body) as unknown as RequestInit["body"]);
     }
     const timeoutMs = init.timeoutMs ?? o.timeoutMs;
+    const signals = [
+      init.signal,
+      timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs),
+    ].filter((s) => s !== undefined);
     return doFetch(`${base}${pathAndQuery}`, {
       method,
       headers,
       body,
       duplex: "half",
-      ...(timeoutMs === undefined ? {} : { signal: AbortSignal.timeout(timeoutMs) }),
+      ...(signals.length === 0 ? {} : { signal: AbortSignal.any(signals) }),
     } as RequestInit).catch(failed);
   };
   const query = (p: string, extra: Record<string, string> = {}) =>
@@ -306,6 +327,33 @@ function driveClient(
           if (m.node_id) out.set(m.node_id, toEntry(m));
       }
       return out;
+    },
+    async lastChange(p, ops, { signal } = {}) {
+      if (limited) return limited.outer.lastChange(p, ops, { signal });
+      const newest = async (op: FileChange): Promise<string | undefined> => {
+        let cursor: number | null | undefined;
+        do {
+          signal?.throwIfAborted();
+          const o = {
+            recursive: "true",
+            limit: "1",
+            op,
+            ...(cursor ? { cursor: `${cursor}` } : {}),
+          };
+          const res = await call("GET", `/v1/changes${query(p, o)}`, { signal });
+          const page = await json<components["schemas"]["ChangesResponse"]>(res);
+          const [change] = page.changes;
+          if (change) return isoTime(change.created_at);
+          // A page can be empty though another follows.
+          cursor = page.next_cursor;
+        } while (cursor);
+        return undefined;
+      };
+      const times = await Promise.all(ops.map(newest));
+      return times
+        .filter((time) => time !== undefined)
+        .sort()
+        .at(-1);
     },
     async read(p) {
       const res = await call("GET", file(p));

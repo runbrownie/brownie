@@ -62,3 +62,42 @@ test("a group's tick adds what passes; the refusal of one of its values stays sh
       .some((s) => s.textContent === "Added 2 skills. secret can't be added here."),
   ).toBe(true);
 });
+
+test("with `said`, a pick says nothing until the caller does", async () => {
+  const picker = (said: string) => (
+    <PickAddMany
+      slot={{ id: "", invalid: false, add: () => {}, reveal: () => {}, remove: () => {} }}
+      label="Add agents"
+      options={OPTIONS}
+      emptyText="None."
+      picked={[]}
+      said={said}
+      trigger={<button type="button">Add</button>}
+    />
+  );
+  const { rerender } = render(picker(""));
+  await userEvent.click(screen.getByRole("button", { name: "Add" }));
+  await userEvent.click(screen.getByRole("option", { name: "a" }));
+  const region = () => screen.getByRole("status", { hidden: true });
+  expect(region()).toBeEmptyDOMElement();
+  rerender(picker("Added a"));
+  expect(region()).toHaveTextContent("Added a");
+});
+
+test("without it, a pick is announced at once", async () => {
+  const slot = { id: "", invalid: false, add: () => {}, reveal: () => {}, remove: () => {} };
+  const trigger = <button type="button">Add</button>;
+  render(
+    <PickAddMany
+      slot={slot}
+      label="Add skill"
+      options={OPTIONS}
+      emptyText="None."
+      picked={[]}
+      trigger={trigger}
+    />,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Add" }));
+  await userEvent.click(screen.getByRole("option", { name: "a" }));
+  expect(screen.getByRole("status", { hidden: true })).toHaveTextContent("Added a");
+});

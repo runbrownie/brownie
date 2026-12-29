@@ -1,20 +1,26 @@
-import { needsRepair, type ProjectNameProblem, shortList } from "@brownie/shared";
+import {
+  needsRepair,
+  PROJECT_DESCRIPTION_LONG,
+  PROJECT_NAME_MESSAGES,
+  type ProjectNameProblem,
+  shortList,
+} from "@brownie/shared";
 import { AgentArchivedError } from "../agents/errors.ts";
 import { FolderBlockedError, fromDrive } from "../drive/acl-sync.ts";
 import { ApiError } from "../errors.ts";
 import { NO_AGENT_AT_REF } from "../routes/ref-params.ts";
 
-const NAME_PROBLEMS: Record<ProjectNameProblem, [code: string, message: string]> = {
-  empty: ["project_name_empty", "Give the project a name."],
-  no_letters: ["project_name_letters", "Use letters or numbers in the name."],
-  long: ["project_name_long", "Use 40 characters or fewer."],
-  invisible: ["project_name_invisible", "The name has a character that can't be seen. Remove it."],
-  unlistable: ["project_name_unlistable", "The name can't contain < or >."],
-  everyone: ["project_name_everyone", "Everyone is the folder every agent already shares."],
+const NAME_CODES: Record<ProjectNameProblem, string> = {
+  empty: "project_name_empty",
+  no_letters: "project_name_letters",
+  long: "project_name_long",
+  invisible: "project_name_invisible",
+  unlistable: "project_name_unlistable",
+  everyone: "project_name_everyone",
 };
 
 export const nameError = (problem: ProjectNameProblem): ApiError =>
-  new ApiError(422, ...NAME_PROBLEMS[problem]);
+  new ApiError(422, NAME_CODES[problem], PROJECT_NAME_MESSAGES[problem]);
 
 export const nameTaken = (by: { id: string; name: string; archived: boolean }): ApiError =>
   new ApiError(
@@ -25,9 +31,9 @@ export const nameTaken = (by: { id: string; name: string; archived: boolean }): 
   );
 
 export const descriptionLong = (): ApiError =>
-  new ApiError(422, "project_description_long", "Use 300 characters or fewer.");
+  new ApiError(422, "project_description_long", PROJECT_DESCRIPTION_LONG);
 
-export const projectNotFound = (message = "No project with this id."): ApiError =>
+export const projectNotFound = (message = "Project not found."): ApiError =>
   new ApiError(404, "project_not_found", message);
 
 export const agentNotFound = (): ApiError => new ApiError(404, "agent_not_found", NO_AGENT_AT_REF);

@@ -7,9 +7,9 @@ type Props = {
   name: string;
   /** A string for a single input; a legend may carry a marker beside the name. */
   label: ReactNode;
-  error?: string;
+  error?: ReactNode;
   /** Muted hint under the field. An error or warning replaces it in the same reserved line. */
-  help?: string;
+  help?: ReactNode;
   /** A transient problem: described but not invalid (the value may be fine). */
   warning?: string;
   /** Group of controls: a fieldset with a legend instead of a label for one input. */
@@ -95,7 +95,7 @@ export function FieldShell({
       >
         {legendEnd ? (
           <legend className="w-full">
-            <span className="flex min-h-7 items-center justify-between gap-2">
+            <span className="flex min-h-7 items-center justify-between gap-2 max-[16rem]:flex-wrap">
               <span id={`${id}-legend`} className="text-[0.8125rem] font-medium">
                 {label}
               </span>
@@ -130,7 +130,7 @@ export function FieldShell({
       className={cn("grid min-w-0 gap-1.5", subgrid && "row-span-3 grid-rows-subgrid", className)}
     >
       {action ? (
-        <div className="flex min-h-7 items-center justify-between gap-2">
+        <div className="flex min-h-7 items-center justify-between gap-2 max-[16rem]:flex-wrap">
           {labelEl}
           {action}
         </div>

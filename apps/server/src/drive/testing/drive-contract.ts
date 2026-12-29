@@ -145,6 +145,40 @@ export function driveContract<D extends DriveClient>(make: () => D, options: Con
       expect(await drive.stat(`${root}/agent/skills`)).toBeUndefined();
     });
 
+    test("lastChange is the time of the newest change of those kinds in a folder, at any depth", async () => {
+      const { drive, root } = fresh();
+      const folder = `${root}/p`;
+      const kinds = ["create", "write", "edit", "move", "delete", "restore"] as const;
+      const last = () => drive.lastChange(folder, [...kinds]);
+      expect(await last()).toBeUndefined();
+      await drive.setAcl(folder, []);
+      await drive.setAnchor(folder, "on");
+      expect(await last()).toBeUndefined();
+
+      const times: string[] = [];
+      const after = async (change: () => Promise<unknown>) => {
+        await sleep(20);
+        await change();
+        times.push((await last()) ?? "");
+      };
+      await after(() => drive.write(`${folder}/sub/a`, Buffer.from("one")));
+      await after(() => drive.write(`${folder}/sub/a`, Buffer.from("two")));
+      await after(() => drive.move(`${folder}/sub/a`, `${folder}/b`));
+      await sleep(20);
+      const then = new Date();
+      await after(() => drive.remove(`${folder}/b`));
+      await after(() => drive.restore(`${folder}/b`, then));
+      await after(() => drive.move(`${folder}/b`, `${root}/out`));
+      expect(new Set(times).size).toBe(6);
+      expect(times).toEqual([...times].sort());
+
+      await sleep(20);
+      await drive.setAcl(folder, [{ principal: "user:u1", write: true }]);
+      await drive.write(`${root}/beside`, Buffer.from("x"));
+      expect(await last()).toBe(times[5]);
+      expect(await drive.lastChange(folder, ["create"])).toBe(times[0]);
+    });
+
     test("setAcl on a missing folder creates it", async () => {
       const { drive, root } = fresh();
       await drive.setAcl(`${root}/team`, [{ principal: "user:u1", write: true }]);

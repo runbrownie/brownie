@@ -1,9 +1,23 @@
 import { describe, expect, test } from "vitest";
+import type { DriveClient } from "../drive/client.ts";
 import { ACCOUNTS, EVERYONE, guardOf, projectFolder } from "../drive/layout.ts";
 import { createFakeDrive, linkThrough } from "../drive/testing/fake-drive.ts";
 import { ApiError } from "../errors.ts";
 import { fileHash } from "../profiles/profile-index.ts";
 import { DriveFiles, isCredentialPath, parseDrivePath } from "./drive-files.ts";
+
+/** The files of an agent's folder, or of a shared one that is at its place. */
+async function filesOf(drive: DriveClient, path: string): Promise<DriveFiles> {
+  if (path.startsWith("/agents/")) return new DriveFiles(drive, { kind: "agent", path });
+  const { id: folderId } = await drive.setAcl(path, []);
+  return new DriveFiles(drive, {
+    kind: "shared",
+    path,
+    folderId,
+    blocked: () => false,
+    away: async () => {},
+  });
+}
 
 describe("parseDrivePath", () => {
   test.each(["/etc", "a/../b", "..", "./a", "a//b", "a/", "a\0b"])(
@@ -69,7 +83,7 @@ describe.each([EVERYONE, projectFolder("p")])("the guard of %s", (root) => {
     await drive.setAcl(root, []);
     await drive.setAnchor(root, "on");
     await drive.write(`${root}/a.md`, Buffer.from("a"));
-    return { drive, files: new DriveFiles(drive, root) };
+    return { drive, files: await filesOf(drive, root) };
   }
 
   test("isn't listed or counted", async () => {
@@ -131,7 +145,7 @@ describe.each([EVERYONE, "/agents/ada"])(
       await drive.write(`${to}/dir/in.md`, private_);
       await linkThrough(drive, { via: `${root}/via`, to, link: `${root}/file`, below });
       await linkThrough(drive, { via: `${root}/via2`, to, link: `${root}/dir`, below: "dir" });
-      return { drive, files: new DriveFiles(drive, root) };
+      return { drive, files: await filesOf(drive, root) };
     }
 
     describe.each([
@@ -257,7 +271,7 @@ test("an agent's two links into Everyone can be read, never written", async () =
     link: `${root}/notes`,
     below: "notes",
   });
-  const files = new DriveFiles(drive, root);
+  const files = await filesOf(drive, root);
   expect((await files.list([])).entries.find((e) => e.name === "notes")?.kind).toBe("folder");
   expect((await files.open(["notes", "n.md"])).view).toMatchObject({ content: "n" });
   const x = Buffer.from("x");

@@ -428,15 +428,28 @@ test.each([
     "Chief of Staff added @dev, @a and 2 more to Brownie",
   ],
 ] as const)(
-  "a project change toasts as text with no Open, as a project has no page yet: %s %#",
+  "a project change toasts as itself and Open goes to the project's page, by its id: %s %#",
   (verb, handles, text) => {
     const t = chiefToasts();
-    const f = frame(verb, "Brownie", "project");
+    const f = { ...frame(verb, "Brownie", "project"), projectId: "p1" };
     t.onOrgAction(handles ? { ...f, agents: handles.map(refFor) } : f);
     vi.advanceTimersByTime(2000);
-    expect(calls()).toEqual([{ id: expect.any(String), text }]);
+    const n = calls()[0];
+    expect(n.text).toBe(text);
+    expect(n.action.label).toBe("Open");
+    n.action.run();
+    expect(navigate).toHaveBeenCalledWith("/projects/p1");
   },
 );
+
+test("a project change without its id toasts as text with no Open", () => {
+  const t = chiefToasts();
+  t.onOrgAction(frame("project_created", "Brownie", "project"));
+  vi.advanceTimersByTime(2000);
+  expect(calls()).toEqual([
+    { id: expect.any(String), text: "Chief of Staff created project Brownie" },
+  ]);
+});
 
 // A secret's display name or a folder's name is text an agent can set: a bidi control can't reorder the toast.
 test.each([

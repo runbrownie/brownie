@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { CreatedProject, Project, Projects } from "@brownie/shared";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { DriveError } from "../drive/client.ts";
-import { projectFolder } from "../drive/layout.ts";
+import { EVERYONE, projectFolder } from "../drive/layout.ts";
 import { subjectOf } from "../drive/tokens.ts";
 import { makeTestApp } from "../test/helpers.ts";
 
@@ -224,5 +224,21 @@ describe("a project's folder that needs repair", () => {
     // One for the end of the block and one for the agent that was added.
     expect(events).toEqual([[id], [id]]);
     expect((await read(id)).blocked).toBe(false);
+  });
+
+  test("Everyone's folder: an event goes out when it becomes blocked and when that ends, and the list says which", async () => {
+    const everyone = async () => (await call("GET", "")).json<Projects>().everyone;
+    await t.drive.move(EVERYONE, "/shared/everyone-elsewhere");
+    await t.drive.write(`${EVERYONE}/other.md`, Buffer.from("other"));
+    events = [];
+    await t.app.acl.attempt([{ kind: "shared" }]);
+    expect(events).toEqual([["everyone"]]);
+    expect(await everyone()).toEqual({ blocked: true });
+
+    await t.drive.removeFolder(EVERYONE);
+    events = [];
+    await t.app.acl.attempt([{ kind: "shared" }]);
+    expect(events).toEqual([["everyone"]]);
+    expect(await everyone()).toEqual({ blocked: false });
   });
 });

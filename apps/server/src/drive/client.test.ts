@@ -246,6 +246,68 @@ test("find asks for at most 1000 ids at a time, the drive's limit", async () => 
   expect(asked).toEqual([1000, 1]);
 });
 
+describe("the last change", () => {
+  /** A drive with these pages of changes for each kind; `asked` has every query. */
+  const withChanges = (pages: Record<string, { changes: object[]; next_cursor?: number }[]>) => {
+    const asked: Record<string, string>[] = [];
+    const drive = httpDriveClient({
+      url: "http://drive",
+      token: async () => "t",
+      fetch: async (input) => {
+        const url = new URL(String(input));
+        const query = Object.fromEntries(url.searchParams);
+        asked.push({ route: url.pathname, ...query });
+        return jsonRes(pages[query.op as string]?.shift() ?? { changes: [], next_cursor: null });
+      },
+    });
+    return { drive, asked };
+  };
+
+  test("is the newest of one question per kind, as ISO in UTC", async () => {
+    const { drive, asked } = withChanges({
+      write: [{ changes: [{ created_at: "2026-01-01T09:00:00.123456Z" }], next_cursor: 7 }],
+      delete: [{ changes: [{ created_at: "2026-01-01T12:00:00+02:00" }] }],
+    });
+    expect(await drive.lastChange("/a b", ["write", "delete", "move"])).toBe(
+      "2026-01-01T10:00:00.000Z",
+    );
+    expect(asked).toEqual(
+      ["write", "delete", "move"].map((op) => ({
+        route: "/v1/changes",
+        path: "/a b",
+        recursive: "true",
+        limit: "1",
+        op,
+      })),
+    );
+  });
+
+  test("is looked for past an empty page that has another after it", async () => {
+    const { drive } = withChanges({
+      write: [
+        { changes: [], next_cursor: 7 },
+        { changes: [{ created_at: "2026-01-01T09:00:00Z" }] },
+      ],
+    });
+    expect(await drive.lastChange("/a", ["write"])).toBe("2026-01-01T09:00:00.000Z");
+  });
+
+  test("is a drive error when one kind's answer is one", async () => {
+    const drive = httpDriveClient({
+      url: "http://drive",
+      token: async () => "t",
+      fetch: async (input) =>
+        String(input).includes("op=move")
+          ? jsonRes({ code: "internal", message: "no" }, 500)
+          : jsonRes({ changes: [{ created_at: "2026-01-01T09:00:00Z" }] }),
+    });
+    await expect(drive.lastChange("/a", ["write", "move"])).rejects.toMatchObject({
+      status: 500,
+      code: "internal",
+    });
+  });
+});
+
 describe("a client acting for a person", () => {
   test("asks for that person's token, and leaves the server's client as it was", async () => {
     const sent: (string | null)[] = [];
@@ -288,7 +350,7 @@ describe("a client acting for a person", () => {
 
 describe("a client for given folders", () => {
   /** Answers every call, and keeps the folders of each token sent (`undefined`: the whole drive). */
-  const recording = (answer = () => jsonRes({ ...meta("a"), entries: [] })) => {
+  const recording = (answer = () => jsonRes({ ...meta("a"), entries: [], changes: [] })) => {
     const sent: unknown[] = [];
     const drive = httpDriveClient({
       url: "http://drive",
@@ -308,6 +370,7 @@ describe("a client for given folders", () => {
     ["stat", (d) => d.stat("/a/f"), undefined],
     ["list", (d) => d.list("/a"), undefined],
     ["find", (d) => d.find(["x"]), undefined],
+    ["lastChange", (d) => d.lastChange("/a", ["write"]), undefined],
     ["read", (d) => d.read("/a/f"), own],
     ["readStream", (d) => d.readStream("/a/f"), own],
     ["write", (d) => d.write("/a/f", body), own],

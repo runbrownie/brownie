@@ -1,8 +1,8 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { toast } from "sonner";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { setEmbeddedController } from "@/lib/embedded";
+import { clearToasts } from "@/test/clear-toasts";
 import { discovery } from "@/test/fake-shell";
 import { json, mockApi } from "@/test/mock-api";
 import { alice, renderApp } from "@/test/render-app";
@@ -40,9 +40,9 @@ beforeEach(() => {
       json({ url: MINTED, expiresAt: "2026-12-16T10:02:00.000Z" }, 201),
   });
 });
-afterEach(() => {
+afterEach(async () => {
   setEmbeddedController(null);
-  toast.dismiss();
+  await clearToasts();
 });
 
 async function renderStep() {

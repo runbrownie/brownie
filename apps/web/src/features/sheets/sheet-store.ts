@@ -18,6 +18,7 @@ export type SheetSpec =
   | { kind: "replace-secret"; key: string }
   | { kind: "new-profile" }
   | { kind: "new-kit" }
+  | { kind: "new-project" }
   | { kind: "save-as-profile"; agentRef: string }
   | { kind: "sign-in-again"; name: string }
   | { kind: "your-account" }

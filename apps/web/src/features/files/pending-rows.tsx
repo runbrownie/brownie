@@ -1,7 +1,9 @@
+import type { ApiError } from "@brownie/shared";
 import { File } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { visibleControls } from "@/components/untrusted-text";
 import { type Pending, useChanges } from "@/features/files/changes";
+import { RefusedChange } from "@/features/files/files-unavailable";
 import { formatSize } from "@/features/files/format";
 
 function Row({ row }: { row: Pending }) {
@@ -27,7 +29,7 @@ function Row({ row }: { row: Pending }) {
         </span>
         {status.kind === "clash" && (
           // Below sm the actions take their own line under the sentence, so the name keeps its room.
-          <div className="flex basis-full items-center gap-2 pl-6 sm:basis-auto sm:pl-0">
+          <div className="flex basis-full flex-wrap items-center gap-2 pl-6 sm:basis-auto sm:flex-nowrap sm:pl-0">
             <Button variant="ghost" size="sm" onClick={() => actions.replace(row.id)}>
               Replace
             </Button>
@@ -62,6 +64,30 @@ function Row({ row }: { row: Pending }) {
   );
 }
 
+/** Files added together that none of could be changed for now: one line for all of them. */
+function RefusedRow({ rows, error }: { rows: readonly Pending[]; error: ApiError }) {
+  const changes = useChanges();
+  const what = rows.length === 1 ? visibleControls(rows[0]?.name ?? "") : `${rows.length} files`;
+  return (
+    <li className="flex flex-wrap items-start gap-x-2 border-b px-2 py-1.5 text-[0.8125rem] leading-[1.125rem] sm:flex-nowrap">
+      <File aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+      <p className="min-w-0 flex-1 text-destructive [overflow-wrap:anywhere]">
+        <RefusedChange what={`Couldn't upload ${what}.`} error={error} />
+      </p>
+      {/* Below sm it takes its own line, so the sentence keeps its room. */}
+      <div className="basis-full pl-3.5 sm:basis-auto sm:pl-0">
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => changes?.actions.dismiss(...rows.map((r) => r.id))}
+        >
+          Dismiss
+        </Button>
+      </div>
+    </li>
+  );
+}
+
 /** What is on its way into `folder`, at the top of its listing. */
 export function PendingRows({ folder }: { folder: string }) {
   const changes = useChanges();
@@ -69,9 +95,14 @@ export function PendingRows({ folder }: { folder: string }) {
   if (mine.length === 0) return null;
   return (
     <ul aria-label="Uploads" className="grid max-w-3xl">
-      {mine.map((row) => (
-        <Row key={row.id} row={row} />
-      ))}
+      {mine.map((row) => {
+        if (row.status.kind !== "refused") return <Row key={row.id} row={row} />;
+        const refused = mine.filter((p) => p.batch === row.batch && p.status.kind === "refused");
+        // The first of them stands for all.
+        return refused[0] === row ? (
+          <RefusedRow key={`batch-${row.batch}`} rows={refused} error={row.status.error} />
+        ) : null;
+      })}
     </ul>
   );
 }

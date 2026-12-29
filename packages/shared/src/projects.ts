@@ -5,6 +5,7 @@
 import { z } from "zod";
 
 export const PROJECT_DESCRIPTION_MAX = 300;
+export const PROJECT_DESCRIPTION_LONG = `Use ${PROJECT_DESCRIPTION_MAX} characters or fewer.`;
 
 /** An agent of a project, with the live sessions and spawned agents it brings along. */
 const projectAgentSchema = z.object({
@@ -56,6 +57,10 @@ export const updateProjectSchema = z
   .refine((b) => b.name !== undefined || b.description !== undefined, {
     message: "Give a new name or a new description.",
   });
+
+/** ISO times by project id, Everyone's under `everyone`. One that isn't known is left out. */
+export const lastChangesSchema = z.object({ changes: z.record(z.string(), z.string()) });
+export type LastChanges = z.infer<typeof lastChangesSchema>;
 
 export const projectFolderPreviewSchema = z.object({ folder: z.string() });
 

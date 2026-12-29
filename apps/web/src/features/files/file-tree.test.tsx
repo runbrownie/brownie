@@ -26,7 +26,7 @@ const mixed = [
 ];
 const wanted = ["notes", "src", ".claude-config", ".codex-home", "AGENTS.md", "notes.txt"];
 
-test.each(["Files", "Team files"])(
+test.each(["Files", "Everyone"])(
   "dot folders come after the regular folders and before files, in the tree of %s",
   async (label) => {
     const root = fakeRoot(
@@ -40,7 +40,7 @@ test.each(["Files", "Team files"])(
   },
 );
 
-test.each(["Files", "Team files"])(
+test.each(["Files", "Everyone"])(
   "dot folders come after the regular folders and before files, in the listing of %s",
   async (label) => {
     const root = fakeRoot(

@@ -23,10 +23,9 @@ import { Route as AppUsageRouteImport } from './routes/_app/usage'
 import { Route as SignUpAppRouteImport } from './routes/sign-up_.app'
 import { Route as AppAgentsIndexRouteImport } from './routes/_app/agents.index'
 import { Route as AppAgentsRefRouteImport } from './routes/_app/agents.$ref'
-import { Route as AppFilesIndexRouteImport } from './routes/_app/files.index'
-import { Route as AppFilesSplatRouteImport } from './routes/_app/files.$'
 import { Route as AppKitsNameRouteImport } from './routes/_app/kits.$name'
 import { Route as AppProfilesNameRouteImport } from './routes/_app/profiles.$name'
+import { Route as AppProjectsIndexRouteImport } from './routes/_app/projects.index'
 import { Route as AppSchedulesIndexRouteImport } from './routes/_app/schedules.index'
 import { Route as AppSettingsIndexRouteImport } from './routes/_app/settings.index'
 import { Route as AppSettingsCredentialsRouteImport } from './routes/_app/settings.credentials'
@@ -46,6 +45,7 @@ import { Route as AppAgentsRefSessionRouteImport } from './routes/_app/agents.$r
 import { Route as AppAgentsRefConfigRouteImport } from './routes/_app/agents.$ref_.config'
 import { Route as AppAgentsRefSessionsRouteImport } from './routes/_app/agents.$ref_.sessions'
 import { Route as AppAgentsRefUsageRouteImport } from './routes/_app/agents.$ref_.usage'
+import { Route as AppProjectsIdSplatRouteImport } from './routes/_app/projects.$id.$'
 import { Route as AppSettingsRunnersIndexRouteImport } from './routes/_app/settings.runners.index'
 import { Route as AppSettingsRunnersNameRouteImport } from './routes/_app/settings.runners.$name'
 import { Route as AppAgentsRefFilesSplatRouteImport } from './routes/_app/agents.$ref_.files.$'
@@ -119,16 +119,6 @@ const AppAgentsRefRoute = AppAgentsRefRouteImport.update({
   path: '/agents/$ref',
   getParentRoute: () => AppRoute,
 } as any)
-const AppFilesIndexRoute = AppFilesIndexRouteImport.update({
-  id: '/files/',
-  path: '/files/',
-  getParentRoute: () => AppRoute,
-} as any)
-const AppFilesSplatRoute = AppFilesSplatRouteImport.update({
-  id: '/files/$',
-  path: '/files/$',
-  getParentRoute: () => AppRoute,
-} as any)
 const AppKitsNameRoute = AppKitsNameRouteImport.update({
   id: '/kits/$name',
   path: '/kits/$name',
@@ -137,6 +127,11 @@ const AppKitsNameRoute = AppKitsNameRouteImport.update({
 const AppProfilesNameRoute = AppProfilesNameRouteImport.update({
   id: '/profiles/$name',
   path: '/profiles/$name',
+  getParentRoute: () => AppRoute,
+} as any)
+const AppProjectsIndexRoute = AppProjectsIndexRouteImport.update({
+  id: '/projects/',
+  path: '/projects/',
   getParentRoute: () => AppRoute,
 } as any)
 const AppSchedulesIndexRoute = AppSchedulesIndexRouteImport.update({
@@ -236,6 +231,11 @@ const AppAgentsRefUsageRoute = AppAgentsRefUsageRouteImport.update({
   path: '/agents/$ref/usage',
   getParentRoute: () => AppRoute,
 } as any)
+const AppProjectsIdSplatRoute = AppProjectsIdSplatRouteImport.update({
+  id: '/projects/$id/$',
+  path: '/projects/$id/$',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppSettingsRunnersIndexRoute = AppSettingsRunnersIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -269,7 +269,6 @@ export interface FileRoutesByFullPath {
   '/usage': typeof AppUsageRoute
   '/sign-up/app': typeof SignUpAppRoute
   '/agents/$ref': typeof AppAgentsRefRouteWithChildren
-  '/files/$': typeof AppFilesSplatRoute
   '/kits/$name': typeof AppKitsNameRoute
   '/profiles/$name': typeof AppProfilesNameRoute
   '/settings/credentials': typeof AppSettingsCredentialsRoute
@@ -279,7 +278,7 @@ export interface FileRoutesByFullPath {
   '/settings/users': typeof AppSettingsUsersRoute
   '/tasks/$key': typeof AppTasksKeyRoute
   '/agents/': typeof AppAgentsIndexRoute
-  '/files/': typeof AppFilesIndexRoute
+  '/projects/': typeof AppProjectsIndexRoute
   '/schedules/': typeof AppSchedulesIndexRoute
   '/settings/': typeof AppSettingsIndexRoute
   '/tasks/': typeof AppTasksIndexRoute
@@ -289,6 +288,7 @@ export interface FileRoutesByFullPath {
   '/agents/$ref/config': typeof AppAgentsRefConfigRoute
   '/agents/$ref/sessions': typeof AppAgentsRefSessionsRoute
   '/agents/$ref/usage': typeof AppAgentsRefUsageRoute
+  '/projects/$id/$': typeof AppProjectsIdSplatRoute
   '/settings/runners/$name': typeof AppSettingsRunnersNameRoute
   '/kits/': typeof AppLibraryPageKitsIndexRoute
   '/profiles/': typeof AppLibraryPageProfilesIndexRoute
@@ -308,7 +308,6 @@ export interface FileRoutesByTo {
   '/skills': typeof AppLibraryPageSkillsIndexRoute
   '/usage': typeof AppUsageRoute
   '/sign-up/app': typeof SignUpAppRoute
-  '/files/$': typeof AppFilesSplatRoute
   '/kits/$name': typeof AppKitsNameRoute
   '/profiles/$name': typeof AppProfilesNameRoute
   '/settings/credentials': typeof AppSettingsCredentialsRoute
@@ -317,7 +316,7 @@ export interface FileRoutesByTo {
   '/settings/users': typeof AppSettingsUsersRoute
   '/tasks/$key': typeof AppTasksKeyRoute
   '/agents': typeof AppAgentsIndexRoute
-  '/files': typeof AppFilesIndexRoute
+  '/projects': typeof AppProjectsIndexRoute
   '/schedules': typeof AppSchedulesIndexRoute
   '/settings': typeof AppSettingsIndexRoute
   '/tasks': typeof AppTasksIndexRoute
@@ -327,6 +326,7 @@ export interface FileRoutesByTo {
   '/agents/$ref/config': typeof AppAgentsRefConfigRoute
   '/agents/$ref/sessions': typeof AppAgentsRefSessionsRoute
   '/agents/$ref/usage': typeof AppAgentsRefUsageRoute
+  '/projects/$id/$': typeof AppProjectsIdSplatRoute
   '/settings/runners/$name': typeof AppSettingsRunnersNameRoute
   '/kits': typeof AppLibraryPageKitsIndexRoute
   '/profiles': typeof AppLibraryPageProfilesIndexRoute
@@ -350,7 +350,6 @@ export interface FileRoutesById {
   '/sign-up_/app': typeof SignUpAppRoute
   '/_app/': typeof AppIndexRoute
   '/_app/agents/$ref': typeof AppAgentsRefRouteWithChildren
-  '/_app/files/$': typeof AppFilesSplatRoute
   '/_app/kits/$name': typeof AppKitsNameRoute
   '/_app/profiles/$name': typeof AppProfilesNameRoute
   '/_app/settings/credentials': typeof AppSettingsCredentialsRoute
@@ -360,7 +359,7 @@ export interface FileRoutesById {
   '/_app/settings/users': typeof AppSettingsUsersRoute
   '/_app/tasks/$key': typeof AppTasksKeyRoute
   '/_app/agents/': typeof AppAgentsIndexRoute
-  '/_app/files/': typeof AppFilesIndexRoute
+  '/_app/projects/': typeof AppProjectsIndexRoute
   '/_app/schedules/': typeof AppSchedulesIndexRoute
   '/_app/settings/': typeof AppSettingsIndexRoute
   '/_app/tasks/': typeof AppTasksIndexRoute
@@ -370,6 +369,7 @@ export interface FileRoutesById {
   '/_app/agents/$ref_/config': typeof AppAgentsRefConfigRoute
   '/_app/agents/$ref_/sessions': typeof AppAgentsRefSessionsRoute
   '/_app/agents/$ref_/usage': typeof AppAgentsRefUsageRoute
+  '/_app/projects/$id/$': typeof AppProjectsIdSplatRoute
   '/_app/settings/runners/$name': typeof AppSettingsRunnersNameRoute
   '/_app/_library-page/kits/': typeof AppLibraryPageKitsIndexRoute
   '/_app/_library-page/profiles/': typeof AppLibraryPageProfilesIndexRoute
@@ -393,7 +393,6 @@ export interface FileRouteTypes {
     | '/usage'
     | '/sign-up/app'
     | '/agents/$ref'
-    | '/files/$'
     | '/kits/$name'
     | '/profiles/$name'
     | '/settings/credentials'
@@ -403,7 +402,7 @@ export interface FileRouteTypes {
     | '/settings/users'
     | '/tasks/$key'
     | '/agents/'
-    | '/files/'
+    | '/projects/'
     | '/schedules/'
     | '/settings/'
     | '/tasks/'
@@ -413,6 +412,7 @@ export interface FileRouteTypes {
     | '/agents/$ref/config'
     | '/agents/$ref/sessions'
     | '/agents/$ref/usage'
+    | '/projects/$id/$'
     | '/settings/runners/$name'
     | '/kits/'
     | '/profiles/'
@@ -432,7 +432,6 @@ export interface FileRouteTypes {
     | '/skills'
     | '/usage'
     | '/sign-up/app'
-    | '/files/$'
     | '/kits/$name'
     | '/profiles/$name'
     | '/settings/credentials'
@@ -441,7 +440,7 @@ export interface FileRouteTypes {
     | '/settings/users'
     | '/tasks/$key'
     | '/agents'
-    | '/files'
+    | '/projects'
     | '/schedules'
     | '/settings'
     | '/tasks'
@@ -451,6 +450,7 @@ export interface FileRouteTypes {
     | '/agents/$ref/config'
     | '/agents/$ref/sessions'
     | '/agents/$ref/usage'
+    | '/projects/$id/$'
     | '/settings/runners/$name'
     | '/kits'
     | '/profiles'
@@ -473,7 +473,6 @@ export interface FileRouteTypes {
     | '/sign-up_/app'
     | '/_app/'
     | '/_app/agents/$ref'
-    | '/_app/files/$'
     | '/_app/kits/$name'
     | '/_app/profiles/$name'
     | '/_app/settings/credentials'
@@ -483,7 +482,7 @@ export interface FileRouteTypes {
     | '/_app/settings/users'
     | '/_app/tasks/$key'
     | '/_app/agents/'
-    | '/_app/files/'
+    | '/_app/projects/'
     | '/_app/schedules/'
     | '/_app/settings/'
     | '/_app/tasks/'
@@ -493,6 +492,7 @@ export interface FileRouteTypes {
     | '/_app/agents/$ref_/config'
     | '/_app/agents/$ref_/sessions'
     | '/_app/agents/$ref_/usage'
+    | '/_app/projects/$id/$'
     | '/_app/settings/runners/$name'
     | '/_app/_library-page/kits/'
     | '/_app/_library-page/profiles/'
@@ -611,20 +611,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppAgentsRefRouteImport
       parentRoute: typeof AppRoute
     }
-    '/_app/files/': {
-      id: '/_app/files/'
-      path: '/files'
-      fullPath: '/files/'
-      preLoaderRoute: typeof AppFilesIndexRouteImport
-      parentRoute: typeof AppRoute
-    }
-    '/_app/files/$': {
-      id: '/_app/files/$'
-      path: '/files/$'
-      fullPath: '/files/$'
-      preLoaderRoute: typeof AppFilesSplatRouteImport
-      parentRoute: typeof AppRoute
-    }
     '/_app/kits/$name': {
       id: '/_app/kits/$name'
       path: '/kits/$name'
@@ -637,6 +623,13 @@ declare module '@tanstack/react-router' {
       path: '/profiles/$name'
       fullPath: '/profiles/$name'
       preLoaderRoute: typeof AppProfilesNameRouteImport
+      parentRoute: typeof AppRoute
+    }
+    '/_app/projects/': {
+      id: '/_app/projects/'
+      path: '/projects'
+      fullPath: '/projects/'
+      preLoaderRoute: typeof AppProjectsIndexRouteImport
       parentRoute: typeof AppRoute
     }
     '/_app/schedules/': {
@@ -772,6 +765,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppAgentsRefUsageRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/projects/$id/$': {
+      id: '/_app/projects/$id/$'
+      path: '/projects/$id/$'
+      fullPath: '/projects/$id/$'
+      preLoaderRoute: typeof AppProjectsIdSplatRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/settings/runners/': {
       id: '/_app/settings/runners/'
       path: '/'
@@ -893,17 +893,17 @@ interface AppRouteChildren {
   AppUsageRoute: typeof AppUsageRoute
   AppIndexRoute: typeof AppIndexRoute
   AppAgentsRefRoute: typeof AppAgentsRefRouteWithChildren
-  AppFilesSplatRoute: typeof AppFilesSplatRoute
   AppKitsNameRoute: typeof AppKitsNameRoute
   AppProfilesNameRoute: typeof AppProfilesNameRoute
   AppTasksKeyRoute: typeof AppTasksKeyRoute
   AppAgentsIndexRoute: typeof AppAgentsIndexRoute
-  AppFilesIndexRoute: typeof AppFilesIndexRoute
+  AppProjectsIndexRoute: typeof AppProjectsIndexRoute
   AppSchedulesIndexRoute: typeof AppSchedulesIndexRoute
   AppTasksIndexRoute: typeof AppTasksIndexRoute
   AppAgentsRefConfigRoute: typeof AppAgentsRefConfigRoute
   AppAgentsRefSessionsRoute: typeof AppAgentsRefSessionsRoute
   AppAgentsRefUsageRoute: typeof AppAgentsRefUsageRoute
+  AppProjectsIdSplatRoute: typeof AppProjectsIdSplatRoute
   AppAgentsRefFilesSplatRoute: typeof AppAgentsRefFilesSplatRoute
 }
 
@@ -916,17 +916,17 @@ const AppRouteChildren: AppRouteChildren = {
   AppUsageRoute: AppUsageRoute,
   AppIndexRoute: AppIndexRoute,
   AppAgentsRefRoute: AppAgentsRefRouteWithChildren,
-  AppFilesSplatRoute: AppFilesSplatRoute,
   AppKitsNameRoute: AppKitsNameRoute,
   AppProfilesNameRoute: AppProfilesNameRoute,
   AppTasksKeyRoute: AppTasksKeyRoute,
   AppAgentsIndexRoute: AppAgentsIndexRoute,
-  AppFilesIndexRoute: AppFilesIndexRoute,
+  AppProjectsIndexRoute: AppProjectsIndexRoute,
   AppSchedulesIndexRoute: AppSchedulesIndexRoute,
   AppTasksIndexRoute: AppTasksIndexRoute,
   AppAgentsRefConfigRoute: AppAgentsRefConfigRoute,
   AppAgentsRefSessionsRoute: AppAgentsRefSessionsRoute,
   AppAgentsRefUsageRoute: AppAgentsRefUsageRoute,
+  AppProjectsIdSplatRoute: AppProjectsIdSplatRoute,
   AppAgentsRefFilesSplatRoute: AppAgentsRefFilesSplatRoute,
 }
 

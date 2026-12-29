@@ -15,12 +15,13 @@ export function driveInFolder(drive: DriveClient, root: string): DriveClient {
   });
   return {
     as: (principalId) => driveInFolder(drive.as(principalId), root),
-    // `stat` and `list` stay this client's own.
+    // `stat`, `list` and `lastChange` stay this client's own.
     within(folders) {
       return {
         ...driveInFolder(drive.within(folders.map(to)), root),
         stat: (p) => this.stat(p),
         list: (p) => this.list(p),
+        lastChange: (p, ops, o) => this.lastChange(p, ops, o),
       };
     },
     async stat(p) {
@@ -34,6 +35,7 @@ export function driveInFolder(drive: DriveClient, root: string): DriveClient {
           inside(e.path) ? [[id, entry(e)] as const] : [],
         ),
       ),
+    lastChange: (p, ops, o) => drive.lastChange(to(p), ops, o),
     read: (p) => drive.read(to(p)),
     readStream: (p) => drive.readStream(to(p)),
     write: (p, body, o) => drive.write(to(p), body, o),

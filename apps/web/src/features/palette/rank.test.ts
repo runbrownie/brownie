@@ -116,7 +116,7 @@ describe("GO_TO", () => {
       inbox: "/inbox",
       agents: "/agents",
       tasks: "/tasks",
-      "team-files": "/files",
+      projects: "/projects",
       library: "/library",
       profiles: "/profiles",
       kits: "/kits",
