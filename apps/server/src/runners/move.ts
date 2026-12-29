@@ -7,7 +7,7 @@ import { parseDocument } from "yaml";
 import { MovePendingError } from "../agents/errors.ts";
 import { workspaceOwner } from "../agents/workspace-owner.ts";
 import type { BrowserManager } from "../browser/manager.ts";
-import type { AclSync } from "../drive/acl-sync.ts";
+import { type AclSync, orgChangeJobs } from "../drive/acl-sync.ts";
 import { type DriveClient, isOutsideFolder } from "../drive/client.ts";
 import { agentFolder, claudeConfigFolder } from "../drive/layout.ts";
 import type { AgentTokens } from "../mcp/tokens.ts";
@@ -20,7 +20,11 @@ import type { Runner } from "./types.ts";
 
 const { agents, principals } = schema;
 
-type Log = { info(o: object, msg: string): void; warn(o: object, msg: string): void };
+type Log = {
+  info(o: object, msg: string): void;
+  warn(o: object, msg: string): void;
+  error(o: object, msg: string): void;
+};
 
 export type MoveDeps = {
   /** The runner the workload lives on (`workload_runner_id`); undefined when this server has no such runner live. */
@@ -28,7 +32,7 @@ export type MoveDeps = {
   to: Runner;
   drive: DriveClient;
   db: Db;
-  acl: Pick<AclSync, "syncAgent" | "syncReportsOf" | "syncTeam" | "syncSkills">;
+  acl: Pick<AclSync, "attempt">;
   tokens: Pick<AgentTokens, "revokeAgent">;
   /** Whether a runner is ready now (the registry's status); its Connection's state when absent. */
   ready?: (r: Runner) => boolean;
@@ -59,10 +63,17 @@ export type MoveDeps = {
  * 3. the browsers of the agent and its sessions are closed and removed, and on a ready `from` their profile volumes
  *    deleted (a Host agent's sign-ins included); a ready `from` removes the workload; a `"user"` home (This machine
  *    (Host)) is the host user's own, and nothing of it is deleted;
- * 4. the drive generation is bumped and `to` recorded as the runner of record, then every ACL naming the agent is
- *    rewritten under the new subject (its folder, its reports' folders, `/team`, the skills), so a token of the old
- *    workload matches no entry; the listener tokens of the agent and its sessions are revoked;
- * 5. each live spawned agent of the agent (or of its sessions) moves the same way, in the same operation.
+ * 4. the drive generation is bumped and `to` recorded as the runner of record, and the listener tokens of the agent and
+ *    its sessions are revoked; then every ACL naming the agent is rewritten under the new subject (its folder, its
+ *    reports' folders, Everyone's and its projects' folders, the skills, its ChatGPT account), so a drive token of the
+ *    old workload matches no entry. A list the drive refuses is retried (`AclSync`) and stops nothing here: the next
+ *    start wouldn't repeat the move, since `to` is already recorded;
+ * 5. each live spawned agent of the agent (or of its sessions) moves the same way, in the same operation, and only then
+ *    its agent.yaml names `to`. One that fails here is logged and stops no other: it stays on `from`, by its config
+ *    too (when only that write failed, it has moved and its start is refused), and its tokens are revoked. One
+ *    on a third runner (an earlier move left it behind) isn't touched, and is logged. For one already on `to`, only
+ *    its transcript folders are renamed (step 2), as that move may have renamed them, and only a failure is logged. A
+ *    spawned agent whose process can't be stopped (step 1) still fails the whole move, before anything is recorded.
  * An unreachable `from` skips steps 1 and 3: its reconcile removes the old workload when it is back (spec §6.5).
  * The caller's start then runs on `to`.
  */
@@ -74,11 +85,15 @@ export async function moveWorkload(
   const ready = d.from && (d.ready ? d.ready(d.from) : d.from.connection.state.state === "ready");
   const workload = { ownerId: agent.id, ownerRef: agent.ref };
   const spawned = await liveSpawnedOf(d.db, agent.id);
+  // An earlier move may have left a spawned agent behind on another runner: this one has nothing of it to move.
+  const elsewhere = (c: AgentRecord) =>
+    d.from && c.workloadRunnerId !== d.from.id ? c.workloadRunnerId : null;
   if (d.from && ready) {
     // A running spawned agent is stopped, not waited for (spec §6.6), before anything of the move is renamed: each of
     // its processes leaves its workspace, so the last one out stops it (a workload stop alone leaves a live one). A
     // running one stops through its runtime, which records the exit as the move's; a stop under it would be a crash.
     for (const child of spawned) {
+      if (elsewhere(child)) continue;
       // Its spawner: the agent, or one of its sessions (a session spawns on its owner's runner).
       const spawner =
         child.reportsTo === agent.id ? agent : sessions.find((s) => s.id === child.reportsTo);
@@ -89,29 +104,11 @@ export async function moveWorkload(
     }
     await d.from.isolation.stop(workload);
   } else d.from?.isolation.forget?.(workload);
-  if (d.from) {
-    const oldCwd = d.from.isolation.paths(agent.ref).cwd;
-    const newCwd = d.to.isolation.paths(agent.ref).cwd;
-    if (oldCwd !== newCwd) {
-      const own = d.drive.within([agentFolder(agent.ref)]);
-      for (const session of [undefined, ...sessions.map((s) => s.ref)]) {
-        const projects = `${claudeConfigFolder(agent.ref, session)}/projects`;
-        try {
-          await moveFolder(
-            own,
-            `${projects}/${claudeProjectDirName(oldCwd)}`,
-            `${projects}/${claudeProjectDirName(newCwd)}`,
-          );
-        } catch (err) {
-          if (!isOutsideFolder(err)) throw err;
-          d.log?.warn({ err, agent: agent.id }, "a conversation folder wasn't moved");
-        }
-      }
-    }
-  } else d.log?.warn({ agent: agent.id }, "moving a workload whose runner isn't live here");
+  if (d.from) await moveTranscripts(d, d.from, agent, sessions);
+  else d.log?.warn({ agent: agent.id }, "moving a workload whose runner isn't live here");
   // The browsers hold the home and downloads volumes (Docker), and a running one would outlive its agent's move.
   const browserIds = [agent.id, ...sessions.map((s) => s.id)];
-  // On the runner left (the agent's config already names `to`): its browsers carry its runner label, and only its
+  // On the runner left (the agent's config may already name `to`): its browsers carry its runner label, and only its
   // own are removed. A `from` not live here is left to its reconcile.
   const on = d.from?.isolation.browser ? { runner: d.from.isolation.browser } : {};
   for (const id of browserIds)
@@ -129,19 +126,83 @@ export async function moveWorkload(
     .update(agents)
     .set({ driveGeneration: sql`${agents.driveGeneration} + 1`, workloadRunnerId: d.to.id })
     .where(eq(agents.id, agent.id));
-  await d.acl.syncAgent(agent.id);
-  await d.acl.syncReportsOf(agent.id);
-  await d.acl.syncTeam();
-  await d.acl.syncSkills();
+  // Before any list: nothing here waits for the drive.
   d.tokens.revokeAgent(agent.id);
   for (const s of sessions) d.tokens.revokeAgent(s.id);
+  await d.acl.attempt(orgChangeJobs(agent.id, { reports: true, shared: true }));
   d.log?.info(
     { agent: agent.id, from: d.from?.name, to: d.to.name, ready: Boolean(ready) },
     "moved a workload",
   );
+  const leftBehind = (child: AgentRecord, on: string) =>
+    `@${child.handle} couldn't move with its spawner: it keeps its config and generation on ${on}, and can't start until its spawner, now on ${d.to.name}, is back there or spawns it again`;
   for (const child of spawned) {
-    await d.setRunner?.(child, d.to.name);
-    await moveWorkload(d, child, await sessionsOf(d.db, child.id));
+    const about = { agent: child.id, handle: child.handle, spawnerRunner: d.to.name };
+    const other = elsewhere(child);
+    if (d.from && other === d.to.id) {
+      // Its earlier move may have failed after its transcript folders were renamed.
+      try {
+        await moveTranscripts(d, d.from, child, await sessionsOf(d.db, child.id));
+      } catch (err) {
+        d.log?.error(
+          { err, ...about, runner: d.to.name },
+          `@${child.handle} is on the right runner, ${d.to.name}, but its conversation couldn't be brought back`,
+        );
+      }
+      continue;
+    }
+    if (other) {
+      // Only its id is known here.
+      d.log?.error({ ...about, runner: other }, leftBehind(child, `runner ${other}`));
+      continue;
+    }
+    const old = d.from?.name ?? "its old runner";
+    let childSessions: { id: string; ref: string }[] = [];
+    let moved = false;
+    try {
+      childSessions = await sessionsOf(d.db, child.id);
+      await moveWorkload(d, child, childSessions);
+      moved = true;
+      await d.setRunner?.(child, d.to.name);
+    } catch (err) {
+      // Even when `from` can't be reached: its process may still run there.
+      for (const { id } of [child, ...childSessions]) d.tokens.revokeAgent(id);
+      d.log?.error(
+        { err, ...about, runner: moved ? d.to.name : d.from?.name },
+        moved
+          ? `@${child.handle} moved from ${old} to ${d.to.name} with its spawner, but its agent.yaml couldn't be changed to name ${d.to.name}, so its start is refused`
+          : leftBehind(child, old),
+      );
+    }
+  }
+}
+
+/**
+ * Claude's transcript folders of an owner and its sessions, renamed from the cwd on `from` to the one on `to`, with a
+ * token for the owner's folder. A folder that token refuses is logged and left.
+ */
+async function moveTranscripts(
+  d: Pick<MoveDeps, "drive" | "to" | "log">,
+  from: Runner,
+  owner: { id: string; ref: string },
+  sessions: { ref: string }[],
+): Promise<void> {
+  const oldCwd = from.isolation.paths(owner.ref).cwd;
+  const newCwd = d.to.isolation.paths(owner.ref).cwd;
+  if (oldCwd === newCwd) return;
+  const own = d.drive.within([agentFolder(owner.ref)]);
+  for (const session of [undefined, ...sessions.map((s) => s.ref)]) {
+    const projects = `${claudeConfigFolder(owner.ref, session)}/projects`;
+    try {
+      await moveFolder(
+        own,
+        `${projects}/${claudeProjectDirName(oldCwd)}`,
+        `${projects}/${claudeProjectDirName(newCwd)}`,
+      );
+    } catch (err) {
+      if (!isOutsideFolder(err)) throw err;
+      d.log?.warn({ err, agent: owner.id }, "a conversation folder wasn't moved");
+    }
   }
 }
 

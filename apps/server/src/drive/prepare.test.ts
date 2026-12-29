@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Entry } from "@brownie/shared";
-import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
-import type { Effective } from "../agents/config-resolver.ts";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { FakeDriver } from "../agents/testing/fake-driver.ts";
 import { insertAgent } from "../agents/testing/rows.ts";
 import { createAgyAdapter } from "../harnesses/antigravity/adapter.ts";
@@ -22,8 +20,9 @@ import {
   agyAccountFolder,
   agyAccountTokenFile,
 } from "./layout.ts";
-import { DrivePrepare, type PrepareInput } from "./prepare.ts";
+import { DrivePrepare } from "./prepare.ts";
 import { createFakeDrive } from "./testing/fake-drive.ts";
+import { input, skill } from "./testing/prepare-input.ts";
 import { subjectOf } from "./tokens.ts";
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
@@ -56,11 +55,14 @@ const harnesses = createHarnessRegistry([
 /** A DrivePrepare over the fake drive, with the Library resolving `review` and the real ACL writer's file lists. */
 const prepareOf = (
   generatedAcl?: (id: string) => Promise<AclEntry[]>,
-  on: DriveClient = drive,
-  log?: { info(o: object, msg: string): void; warn(o: object, msg: string): void },
+  o: {
+    hasSharedFolder?: (path: string) => Promise<boolean>;
+    on?: DriveClient;
+    log?: { info(o: object, msg: string): void; warn(o: object, msg: string): void };
+  } = {},
 ) =>
   new DrivePrepare({
-    drive: on,
+    drive: o.on ?? drive,
     library: {
       resolveSkill: async (name) =>
         name === "review"
@@ -69,64 +71,9 @@ const prepareOf = (
     },
     harnesses,
     generatedAcl: generatedAcl ?? (async () => []),
-    ...(log ? { log } : {}),
+    hasSharedFolder: o.hasSharedFolder ?? (async () => false),
+    ...(o.log ? { log: o.log } : {}),
   });
-
-const own = { kind: "own" } as const;
-const skill = (
-  key: string,
-  value: Entry<unknown>["value"],
-  source: Entry<unknown>["source"] = own,
-) =>
-  ({ key, value, source, overridden: [] }) as Entry<{ kind: "library" | "bundled"; dir?: string }>;
-
-/** A start of `ref` on a Docker runner unless `driveRoot` and `cwd` say otherwise. */
-function input(
-  ref: string,
-  o: {
-    harness?: "claude" | "codex";
-    skills?: ReturnType<typeof skill>[];
-    driveRoot?: string;
-    cwd?: string;
-    ownerId?: string;
-    session?: string;
-  } = {},
-): PrepareInput {
-  const harness = o.harness ?? "claude";
-  return {
-    ownerId: o.ownerId ?? `id-${ref}`,
-    ownerRef: ref,
-    ref: o.session ?? ref,
-    owner: !o.session,
-    cwd: o.cwd ?? "/home/agent",
-    driveRoot: o.driveRoot ?? "/home/agent/brownie",
-    bwnPath: "/usr/local/bin/bwn",
-    home: "/home/agent",
-    handle: ref,
-    self: { ref, handle: ref },
-    displayName: "Dev",
-    description: "Builds things.",
-    effective: {
-      doc: { settings: {}, mcp: {} },
-      config: { harness, skills: [], permissionMode: "auto" },
-      persona: null,
-      capabilities: { skills: o.skills ?? [], mcpServers: [], env: [] },
-    } as unknown as Effective,
-    fromImage: true,
-    manager: { kind: "human", ref: "u1", handle: "sam", name: "Sam" },
-    peers: [],
-    reports: [],
-    humans: [],
-    mcpUrl: "http://relay/mcp",
-    kind: "persistent",
-    spawner: null,
-    spawning: false,
-    secretNames: [],
-    descriptionWrittenBy: null,
-    chiefOfStaff: null,
-    credential: { kind: "api_key" },
-  };
-}
 
 const text = async (p: string) => (await drive.read(p))?.body.toString("utf8");
 
@@ -361,7 +308,7 @@ test.each([
     i.credential = account ? { kind, accountKey: "k1" } : { kind };
     const { on, calls, folders } = watched();
 
-    await prepareOf(undefined, on).prepare(i);
+    await prepareOf(undefined, { on }).prepare(i);
 
     expect([...calls].filter((c) => c !== "stat" && c !== "list")).toEqual([]);
     expect(folders).toEqual([["/agents/dev"], ...(account ? [[account]] : [])]);
@@ -389,7 +336,7 @@ test.each([
   };
   const warned: [object, string][] = [];
   const log = { info() {}, warn: (o: object, msg: string) => void warned.push([o, msg]) };
-  const err = await prepareOf(undefined, drive, log)
+  const err = await prepareOf(undefined, { log })
     .prepare(input("dev", { harness: "codex" }))
     .catch((e: unknown) => e);
   expect(err).toBeInstanceOf(WorkspaceError);
@@ -564,5 +511,69 @@ test("a skill frontmatter hook is still refused, read through the drive", async 
   await prepareOf().prepare(input("dev", { skills: [skill("review", { kind: "library" })] }));
   expect(await drive.stat("/agents/dev/.claude-config/skills/review")).toMatchObject({
     kind: "link",
+  });
+});
+
+describe("a shared folder in the config folder", () => {
+  const codex = (ref: string) => `/agents/${ref}/.codex-home`;
+  test.each([
+    ["as the config folder", "", codex],
+    ["as `rules`", "", (ref: string) => `${codex(ref)}/rules`],
+    ["deeper in `rules`", "", (ref: string) => `${codex(ref)}/rules/a/b`],
+    ["as `skills`", "", (ref: string) => `${codex(ref)}/skills`],
+    ["right before a file is written", "late", codex],
+  ])("%s: the start fails, nothing in it changes, and it is put back", async (_, when, of) => {
+    await t.sql`delete from projects`;
+    const [a, id, folder] = [randomUUID(), randomUUID(), `p-${randomUUID().slice(0, 8)}`];
+    await insertAgent(t.sql, { id: a, handle: `dev-${a.slice(0, 8)}` });
+    await t.sql`insert into projects (id, name, name_key, folder) values (${id}, 'P', ${id}, ${folder})`;
+    const log = { warn: () => {}, error: () => {} };
+    const acl = new AclSync({ db: t.db, drive, log });
+    const place = `/shared/${folder}`;
+    await acl.attempt([{ kind: "project", projectId: id }]);
+    for (const f of ["AGENTS.md", "config.toml", "brownie.rules", "rules/brownie.rules"])
+      await drive.write(`${place}/${f}`, Buffer.from("theirs"));
+    const files = [...drive.files()]
+      .filter(([p]) => p.startsWith(`${place}/`))
+      .map(([p, body]) => [p, String(body)]);
+    const at = of(testRef(a));
+    const stand = async () => {
+      if (await drive.stat(at)) await drive.removeFolder(at);
+      await drive.move(place, at);
+    };
+    let checks = 0;
+    const prepare = prepareOf((owner) => acl.generatedAcl(owner), {
+      hasSharedFolder: async (path) => {
+        if (when === "late" && ++checks === 2) await stand();
+        return acl.hasSharedFolder(path);
+      },
+    });
+    if (when !== "late") await stand();
+    const start = prepare.prepare(input(testRef(a), { ownerId: a, harness: "codex" }));
+    await expect(start).rejects.toThrow(
+      "Something in .codex-home doesn't belong there. Brownie is moving it. Start again in a minute.",
+    );
+    await expect(start).rejects.toBeInstanceOf(WorkspaceError);
+    await acl.attempt([]);
+    acl.stop();
+    const now = [...drive.files()]
+      .filter(([p]) => p.startsWith(`${place}/`))
+      .map(([p, body]) => [p, String(body)]);
+    expect(now).toEqual(files);
+    expect([...drive.acls().keys()].filter((p) => p.startsWith(`${place}/`))).toEqual([
+      `${place}/.brownie`,
+    ]);
+    expect(drive.anchor(place)).toBe("on");
+    // And then the next start works.
+    await prepare.prepare(input(testRef(a), { ownerId: a, harness: "codex" }));
+    expect(await text(`${codex(testRef(a))}/config.toml`)).toBeDefined();
+  });
+
+  test("a file in the config folder's place fails the start and is left alone", async () => {
+    await drive.write("/agents/cfg1/.claude-config", Buffer.from("mine"));
+    await expect(prepareOf().prepare(input("cfg1"))).rejects.toThrow(
+      ".claude-config isn't a folder. Delete it and start again.",
+    );
+    expect(await text("/agents/cfg1/.claude-config")).toBe("mine");
   });
 });

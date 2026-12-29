@@ -159,6 +159,7 @@ async function setup(o: {
     library,
     harnesses: testHarnesses(new FakeDriver()),
     generatedAcl: async () => [],
+    hasSharedFolder: async () => false,
   });
   const configs = testConfigStore(t.db, home, lock);
   await configs.create(

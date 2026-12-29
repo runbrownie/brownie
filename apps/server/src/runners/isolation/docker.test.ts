@@ -3,7 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import Fastify from "fastify";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { ARCHIVED_STOP_MS } from "../../agents/agent-runtime.ts";
 import { AgentStartError } from "../../agents/errors.ts";
+import { dockerSpec, RuntimeHarness } from "../../agents/testing/runtime-harness.ts";
 import { PROVISION_CMD } from "../../browser/forwarder-secrets.ts";
 import { BrowserManager } from "../../browser/manager.ts";
 import { createFakeCdpBrowser, loopback } from "../../browser/testing/fake-cdp.ts";
@@ -26,6 +28,7 @@ import type { WorkloadSpec } from "../types.ts";
 import { ContainerManager } from "./docker/agent-container.ts";
 import { LABEL_AGENT_ID, workloadNames } from "./docker/container-spec.ts";
 import { DockerIsolation, MOUNT_HEALTH_MS, TOKEN_ROTATE_MS } from "./docker.ts";
+import { ownerDriveGeneration } from "./host-shared.ts";
 
 /** This runner's id: the runner label of its browsers. */
 const TEST_RUNNER_ID = "00000000-0000-4000-8000-0000000000d1";
@@ -245,7 +248,7 @@ const names = workloadNames({ sid6: "abc123", ref: OWNER.ownerRef });
 function driveIsolation(
   o: {
     mountReadyMs?: number;
-    generationOf?: () => number;
+    generationOf?: () => number | Promise<number>;
     platform?: NodeJS.Platform;
     connection?: FakeConnection;
   } = {},
@@ -803,6 +806,160 @@ test("a stop that fails still ends the token writes", async () => {
   docker.stopError = new Error("daemon hung");
   await expect(iso.stop(OWNER, OWNER.ownerId)).rejects.toThrow("daemon hung");
   await vi.advanceTimersByTimeAsync(TOKEN_ROTATE_MS * 2);
+  expect(tokenWrites()).toHaveLength(1);
+});
+
+test.each([
+  ["archived", { archivedAt: new Date() }],
+  ["terminated", { terminatedAt: new Date() }],
+  ["gone", undefined],
+] as const)(
+  "an owner that is %s gets no more tokens, also while its stop waits for its turn",
+  async (_, ended) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const live = { handle: "ada", driveGeneration: 3 };
+    let row: object | undefined = live;
+    const { iso, generations } = driveIsolation({
+      generationOf: () =>
+        ownerDriveGeneration({ agentByIdSystem: async () => row as never }, OWNER.ownerId),
+    });
+    hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+    await iso.ensure(SPEC, new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(TOKEN_ROTATE_MS);
+    expect(generations).toEqual([3, 3]);
+
+    let free = () => {};
+    const held = hosts.containerOp(OWNER.ownerId, () => new Promise<void>((r) => (free = r)));
+    row = ended && { ...live, ...ended };
+    const stopping = iso.stop(OWNER, OWNER.ownerId);
+    docker.restart(sidecarId()); // its mount has no token: each check would write one
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(generations).toEqual([3, 3]);
+    expect(tokenWrites()).toHaveLength(2);
+
+    free();
+    await held;
+    await stopping;
+    await expect(iso.ensure(SPEC, new AbortController().signal)).rejects.toThrow();
+    expect(generations).toEqual([3, 3]);
+  },
+);
+
+test.each(["container", "mount"] as const)(
+  "an archived agent's stop that outlasts the archive's limit on its %s, and ends after the agent was restored and is starting, leaves the new container, its mount and its tokens",
+  async (slow) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const h = new RuntimeHarness();
+    await h.setup();
+    try {
+      const connection = new FakeConnection({ docker });
+      const { iso, generations } = driveIsolation({
+        connection,
+        generationOf: () => ownerDriveGeneration(h.store, h.agentId),
+      });
+      await h.makeRuntime({
+        runner: { id: TEST_RUNNER_ID, name: "this-machine-docker", connection, isolation: iso },
+        nextImage: IMAGE,
+        spec: (a) => {
+          hosts.acquire(a.id, a.id); // as `prepareStart` does
+          return dockerSpec(a, IMAGE);
+        },
+      });
+      const its = workloadNames({ sid6: "abc123", ref: await h.store.refOfAgent(h.agentId) });
+      const up = () => [its.container, its.mount].map((n) => docker.containers.get(n)?.running);
+      await h.send("hi");
+      await vi.waitFor(() => expect(h.driver.starts).toHaveLength(1));
+      await h.answeredTurn("sess-1");
+      expect(up()).toEqual([true, true]);
+
+      // The daemon takes its time over this one stop.
+      const slowId = docker.containers.get(its[slow])?.id;
+      const stop = docker.stop.bind(docker);
+      let finish = () => {};
+      const held = new Promise<void>((r) => {
+        finish = r;
+      });
+      let ended = false;
+      docker.stop = async (id, t) => {
+        if (id === slowId && !ended) {
+          await held;
+          ended = true;
+        }
+        return stop(id, t);
+      };
+      // The archive's limit, and what is left of it, sooner.
+      const { setTimeout } = globalThis;
+      const limit = vi
+        .spyOn(globalThis, "setTimeout")
+        .mockImplementation(((fn: () => void, ms = 0) =>
+          setTimeout(
+            fn,
+            ms > ARCHIVED_STOP_MS - 1000 && ms <= ARCHIVED_STOP_MS ? 100 : ms,
+          )) as typeof globalThis.setTimeout);
+
+      // What an archive does with the runtime, then a restore and a message.
+      try {
+        await h.t.sql`update agents set archived_at = now() where id = ${h.agentId}`;
+        h.rt.markArchived();
+        await h.rt.stop();
+        await h.rt.stopArchivedWorkload();
+      } finally {
+        limit.mockRestore();
+      }
+      expect(ended).toBe(false);
+      // The archive has given up its wait, but the lists haven't: the stop is still under way.
+      let answered = false;
+      void h.rt.archivedAndStopped().finally(() => {
+        answered = true;
+      });
+      await new Promise((r) => setTimeout(r, 100));
+      expect(answered).toBe(false);
+      await h.t.sql`update agents set archived_at = null where id = ${h.agentId}`;
+      await h.rt.reload();
+      const starts = h.driver.starts.length;
+      const prepared = h.prepareCalls;
+      const sent = h.send("again");
+      await h.prepared(prepared + 1);
+      await new Promise((r) => setTimeout(r, 100));
+      expect(h.driver.starts).toHaveLength(starts); // it waits for the old stop
+      expect(ended).toBe(false);
+
+      finish();
+      await sent;
+      await vi.waitFor(() => expect(h.driver.starts).toHaveLength(starts + 1));
+      await h.rt.settled();
+      await hosts.containerOp(h.agentId, async () => {}); // every stop asked for so far has run
+      expect(ended).toBe(true);
+      expect(up()).toEqual([true, true]);
+
+      const before = tokenWrites().length;
+      const signed = generations.length;
+      for (let i = 1; i <= 2; i++) {
+        await vi.advanceTimersByTimeAsync(TOKEN_ROTATE_MS);
+        await vi.waitFor(() => expect(tokenWrites()).toHaveLength(before + i));
+      }
+      expect(generations).toHaveLength(signed + 2);
+      expect(up()).toEqual([true, true]);
+    } finally {
+      await h.close();
+    }
+  },
+  30_000,
+);
+
+test("a workload moved away while its owner is read for a token gets none", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  let read: Promise<number> | number = 3;
+  const { iso, generations } = driveIsolation({ generationOf: () => read });
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  let answer = (_: number) => {};
+  read = new Promise<number>((r) => (answer = r));
+  await vi.advanceTimersByTimeAsync(TOKEN_ROTATE_MS);
+  iso.forget(OWNER);
+  answer(4);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(generations).toEqual([3]);
   expect(tokenWrites()).toHaveLength(1);
 });
 

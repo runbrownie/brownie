@@ -50,6 +50,7 @@ import {
   mountFailure,
   mountStatusFile,
   othersLiveIn,
+  ownerDriveToken,
   probeServerOver,
   TOKEN_ROTATE_MS,
   waitForMountStatus,
@@ -130,6 +131,8 @@ export class HostIsolation implements RunnerIsolation {
       mountState?: (mountPoint: string) => Promise<"mounted" | "unmounted" | undefined>;
       /** How long a start waits for the mount's status file; default 15 s. */
       mountReadyMs?: number;
+      /** How long a mount being ended has to leave on SIGTERM before SIGKILL; default 30 s. */
+      mountStopMs?: number;
       /**
        * The live processes of each workspace (the runtime counts them in and out): the mount ends only when the last
        * one leaves. Absent (a test with no drive), every stop is the last.
@@ -206,8 +209,7 @@ export class HostIsolation implements RunnerIsolation {
   }
 
   private async tokenFor(ownerId: string, drive: HostDrive): Promise<string> {
-    const generation = (await this.d.store.agentByIdSystem(ownerId))?.driveGeneration ?? 0;
-    return drive.tokens.workload(ownerId, generation);
+    return ownerDriveToken(this.d.store, drive.tokens, ownerId);
   }
 
   private async mount(
@@ -281,8 +283,10 @@ export class HostIsolation implements RunnerIsolation {
     });
     const rotate = setInterval(() => {
       this.tokenFor(w.ownerId, drive).then(
-        (t) => writeTokenFileSync(tokenFile, t),
-        () => {}, // the next tick tries again; the token in the file still has the rest of its hour
+        (t) => {
+          if (this.mounts.get(w.ownerRef) === m) writeTokenFileSync(tokenFile, t); // else it ended, its file with it
+        },
+        () => {}, // the next tick tries again (an ended owner is refused); the token there has the rest of its hour
       );
     }, TOKEN_ROTATE_MS);
     rotate.unref();
@@ -406,6 +410,17 @@ export class HostIsolation implements RunnerIsolation {
     await Promise.allSettled([...this.ending.values()]);
   }
 
+  /** A journal entry left is a mount of an earlier server run, which only the next start ends: it may still run. */
+  async mountEnded({ ownerRef }: WorkloadRef): Promise<boolean> {
+    await this.ending.get(ownerRef);
+    if (this.mounts.has(ownerRef)) return false;
+    const tokenFile = hostTokenFile(ownerRef, this.d.serverEnv ?? process.env, this.d.home);
+    return access(path.join(path.dirname(tokenFile), `${ownerRef}.mount.json`)).then(
+      () => false,
+      () => true,
+    );
+  }
+
   /** SIGTERM and wait (30 s, then SIGKILL); the token file and the journal entry go with it. */
   private async stopMount(ownerRef: string): Promise<void> {
     const m = this.mounts.get(ownerRef);
@@ -431,7 +446,7 @@ export class HostIsolation implements RunnerIsolation {
       m.child.kill("SIGTERM");
       const done = await Promise.race([
         m.exited.then(() => true),
-        sleep(MOUNT_STOP_MS).then(() => false),
+        sleep(this.d.mountStopMs ?? MOUNT_STOP_MS).then(() => false),
       ]);
       if (!done) {
         m.child.kill("SIGKILL");
@@ -469,8 +484,11 @@ export class HostIsolation implements RunnerIsolation {
   async stop(owner: WorkloadRef, agentId?: string): Promise<StopResult> {
     // The mount is the workspace's: the last process out ends it, whether the owner's or a session's (the runtime
     // counts a process out after its stop). With no process leaving (a reconcile, a move), only an empty workspace's.
+    // The journal is read first: the mount's end can outlast the caller, and a later start's process is never reaped.
+    const journal = journalOf(this.d.store, agentId ?? owner.ownerId);
+    journal.catch(() => {}); // thrown below, once the mount has ended
     if (!othersLiveIn(this.d.hosts, owner, agentId)) await this.stopMount(owner.ownerRef);
-    const j = await journalOf(this.d.store, agentId ?? owner.ownerId);
+    const j = await journal;
     if (!j || !hasProcess(j)) return undefined;
     const killedProcesses = await this.journal.reap(j);
     return killedProcesses ? { killedProcesses } : undefined;

@@ -138,7 +138,8 @@ test("an uploads folder that leads out of the agent's folder is not written, rea
   const name = "20261120-00000000-0000-4000-8000-000000000001-a.txt";
   const path = uploadPath("own1", name);
   await drive.write(path, data);
-  await drive.write("/elsewhere/f", data);
+  const elsewhere = `/elsewhere/${name}`;
+  await drive.write(elsewhere, data);
   await drive.link("/agents/own1/uploads", "/elsewhere");
   const refused = { code: "outside_folder" };
 
@@ -150,7 +151,7 @@ test("an uploads folder that leads out of the agent's folder is not written, rea
   await expect(
     store.sweepFiles("own1", { known: new Set(), orphanBefore: new Date(Date.now() + 3_600_000) }),
   ).rejects.toMatchObject(refused);
-  expect([...drive.files().keys()].sort()).toEqual([path, "/elsewhere/f"].sort());
+  expect([...drive.files().keys()].sort()).toEqual([path, elsewhere].sort());
 });
 
 test("another failure to read an upload is not an unchanged or missing file", async () => {

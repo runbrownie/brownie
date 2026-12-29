@@ -32,7 +32,7 @@ import { and, count, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "d
 import type { OrgAction, OrgActionsPort } from "../chief-of-staff/org-actions.ts";
 import { owningUserId } from "../credentials/google-owner.ts";
 import { withDeadlockRetry } from "../db-errors.ts";
-import { type AclSync, syncAfterOrgChange } from "../drive/acl-sync.ts";
+import { type AclSync, orgChangeJobs } from "../drive/acl-sync.ts";
 import type { Workspace } from "../drive/workspace.ts";
 import { ApiError, FieldError } from "../errors.ts";
 import { FIELD_MSG, noImageMessage } from "../field-messages.ts";
@@ -71,7 +71,12 @@ import { moveToParent } from "../sessions/redirect.ts";
 import { WORKSPACE_GRACE_MS } from "../spawning/lifecycle.ts";
 import { WorkspaceError } from "../workspace/errors.ts";
 import type { KeyedMutex } from "../workspace/lock.ts";
-import type { RuntimeLog } from "./agent-runtime.ts";
+import {
+  type AgentRuntime,
+  type ArchiveStopLimit,
+  archiveStopLimit,
+  type RuntimeLog,
+} from "./agent-runtime.ts";
 import type { ConfigChanges } from "./config-changes.ts";
 import { configRefs } from "./config-service.ts";
 import type { AgentConfigStore } from "./config-store.ts";
@@ -426,7 +431,7 @@ export class AgentService {
       /** B3 §8.1: a session's archive beyond its own row (absent in tests that build the service alone). */
       ending?: SessionEnding;
       /** Runners spec §7.3: the drive's ACLs follow a create, an archive, an unarchive and a manager change. */
-      acl?: Pick<AclSync, "syncAgent" | "syncReportsOf" | "syncTeam">;
+      acl?: Pick<AclSync, "attempt" | "attemptOnceStopped">;
     },
   ) {}
 
@@ -1531,7 +1536,7 @@ export class AgentService {
       throw made.stage === "folder" ? materializeFailure(err, actor) : err;
     }
     await this.peerEvents(id, { kind: "joined", ...this.byOf(actor) }, noPeers);
-    await syncAfterOrgChange(this.d.acl, this.d.log, id, { team: true });
+    await this.d.acl?.attempt(orgChangeJobs(id, { shared: true }));
     const ref = made.ref;
     if (!ref) throw new Error("create finished without a principal");
     await this.d.publishPrincipal(id);
@@ -1650,7 +1655,7 @@ export class AgentService {
             before,
           );
         // Spec §7.3: its managers read its folder and every folder below it, so the whole subtree is rewritten.
-        if (moved) await syncAfterOrgChange(this.d.acl, this.d.log, row.id, { reports: true });
+        if (moved) await this.d.acl?.attempt(orgChangeJobs(row.id, { reports: true }));
         // I7 §9.5: an agent that edits itself is woken by the restart it asked for.
         const self = actor.kind === "agent" && actor.id === row.id;
         const restartSelf = changed.self || changed.reports;
@@ -1858,9 +1863,11 @@ export class AgentService {
   private async archiveRow(
     row: AgentRow,
     by: Archiver,
-    o: { confirm: boolean; withParent: boolean; idle?: boolean },
+    o: { confirm: boolean; withParent: boolean; idle?: boolean; stopLimit?: ArchiveStopLimit },
   ): Promise<boolean> {
     const { db, runtimes } = this.d;
+    /** One for all its sessions: their workloads' stops hold up this agent's own archive no longer than one would. */
+    const sessionStops = archiveStopLimit();
     const isSession = row.kind === "session";
     let before: Awaited<ReturnType<AgentService["snapshot"]>> | undefined;
     /** What the confirm covered: the sessions and working spawned agents of the first read. */
@@ -1911,7 +1918,11 @@ export class AgentService {
           .from(schema.agents)
           .where(eq(schema.agents.id, b.id));
         if (sessionRow && !sessionRow.archivedAt)
-          await this.archiveRow(sessionRow, by, { confirm: true, withParent: true });
+          await this.archiveRow(sessionRow, by, {
+            confirm: true,
+            withParent: true,
+            stopLimit: sessionStops,
+          });
       }
       // A session's spawned agents end with it (§8.4), Brownie as the actor, before the session is archived. The idle
       // end reads their status once more right before: one that started working since is never ended unconfirmed.
@@ -1976,17 +1987,28 @@ export class AgentService {
           "The agent changed while it was being archived; try again.",
         );
     }
+    // Spec §7.3: an archived agent keeps no entry, in its folder, its reports' folders or /shared. All of them wait until
+    // it has stopped, or 15 s: its mount sends its last writes while it stops. Set up first, so no later step can lose it.
+    // Not awaited: a drive that doesn't answer never holds up the end. What fails is retried.
+    let stopped = (_: boolean) => {};
+    if (!isSession)
+      this.d.acl?.attemptOnceStopped(
+        row.id,
+        orgChangeJobs(row.id, { reports: true, shared: true }),
+        new Promise((resolve) => {
+          stopped = resolve;
+        }),
+      );
     const actor = by?.actor;
     const rt = await runtimes.get(row.id);
     // Only this agent's process stops (B1): a session's parent shares its workspace and keeps running.
-    rt?.markArchived(actor ? actorMention(actor) : "@brownie");
+    rt?.markArchived(actor ? actorMention(actor) : "@brownie", o.stopLimit);
     // Before the stop (up to ~13 s): the rows moved to the parent must not be handed to this runtime meanwhile.
     rt?.dropQueuedRows([...moved.moved.map((m) => m.id), ...moved.cancelled]);
-    try {
-      await rt?.stop({ graceMs: 3000, termWaitMs: 10_000 });
-    } catch (err) {
-      this.d.log.error({ err, agent: row.id }, "Stopping an archived agent failed");
-    }
+    if (!(await this.stopArchived(row.id, rt, "Stopping an archived agent failed"))) stopped(false);
+    // Not awaited: the workload's stop may outlast the archive. An agent that isn't loaded runs nothing.
+    else if (rt) void rt.archivedAndStopped().then(stopped, () => stopped(false));
+    else stopped(true);
     await runtimes.refresh(row.id);
     // The exit of the stopped process put back to pending what it had written before session_started (never read:
     // the move above left it, as the session might have read it). The process is gone now, so it moves like the rest.
@@ -2001,10 +2023,8 @@ export class AgentService {
       },
       before,
     );
-    // Spec §7.3: an archived agent keeps no entry, in its folder, its reports' folders or /team.
-    if (!isSession)
-      await syncAfterOrgChange(this.d.acl, this.d.log, row.id, { reports: true, team: true });
-    await this.d.publishPrincipal(row.id);
+    // Not awaited: the frame carries the avatar, which is read from the drive. It never rejects.
+    void this.d.publishPrincipal(row.id);
     const ref = await this.refOfId(row.id);
     if (actor) await this.orgAction(actor, "agent_archived", ref);
     if (isSession && this.d.ending) {
@@ -2017,6 +2037,31 @@ export class AgentService {
       await this.d.ending.recordEnded(row.id, row.reportsTo, by ? endedActor(by) : null);
     }
     return true;
+  }
+
+  /**
+   * An archived agent's process stops, then its workload, also when no process ran. Never throws: a failure is logged.
+   * Answers whether both stops could be asked for (`archivedAndStopped` says how the workload's went).
+   */
+  private async stopArchived(
+    agent: string,
+    rt: AgentRuntime | undefined,
+    failed: string,
+  ): Promise<boolean> {
+    let ok = true;
+    try {
+      await rt?.stop({ graceMs: 3000, termWaitMs: 10_000 });
+    } catch (err) {
+      ok = false;
+      this.d.log.error({ err, agent }, failed);
+    }
+    try {
+      await rt?.stopArchivedWorkload();
+    } catch (err) {
+      ok = false;
+      this.d.log.error({ err, agent }, failed);
+    }
+    return ok;
   }
 
   /** After the stop: what the exit put back to pending moves to the parent too. A failure is logged, the rest stands. */
@@ -2090,15 +2135,12 @@ export class AgentService {
     const rt = await runtimes.get(row.id);
     rt?.markArchived(ender ? agentMentionOf(ender) : undefined);
     rt?.dropQueuedRows([...moved.moved.map((m) => m.id), ...moved.cancelled]);
-    try {
-      await rt?.stop({ graceMs: 3000, termWaitMs: 10_000 });
-    } catch (err) {
-      this.d.log.error({ err, agent: row.id }, "Stopping a failed ex-main restore failed");
-    }
+    await this.stopArchived(row.id, rt, "Stopping a failed ex-main restore failed");
     await runtimes.refresh(row.id);
     moved = await this.sweepLate(row, moved);
     await this.handOffMoved(row, moved.moved);
-    await this.d.publishPrincipal(row.id);
+    // Not awaited, as in `archiveRow`.
+    void this.d.publishPrincipal(row.id);
   }
 
   /**
@@ -2303,7 +2345,7 @@ export class AgentService {
       noPeers,
     );
     if (!isSession)
-      await syncAfterOrgChange(this.d.acl, this.d.log, row.id, { reports: true, team: true });
+      await this.d.acl?.attempt(orgChangeJobs(row.id, { reports: true, shared: true }));
     await this.d.publishPrincipal(row.id);
     await this.orgAction(actor, "agent_unarchived", ref);
     const by = actor.kind === "agent" ? actor.id : viewer.kind === "human" ? viewer.userId : null;

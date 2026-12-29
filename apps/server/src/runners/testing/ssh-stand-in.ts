@@ -101,7 +101,7 @@ export async function startStandIn(o: {
   const key = ed25519KeyPair(marker);
   const hosts = new WorkspaceHosts();
   const tokens = new DriveTokens(driveIssuer(secret));
-  const drive = httpDriveClient({ url, token: (paths) => tokens.admin(paths) });
+  const drive = httpDriveClient({ url, token: (o) => tokens.admin(o) });
   let dir = "";
   let driveSocket: DriveSocket | undefined;
   let listener: Awaited<ReturnType<typeof startAgentListener>> | undefined;

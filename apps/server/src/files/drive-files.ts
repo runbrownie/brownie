@@ -16,7 +16,13 @@ import {
   DriveError,
 } from "../drive/client.ts";
 import { removeEntry } from "../drive/folders.ts";
-import { ACCOUNTS, AGY_TOKEN_FILE, isGeneratedFile, TEAM } from "../drive/layout.ts";
+import {
+  ACCOUNTS,
+  AGY_TOKEN_FILE,
+  EVERYONE,
+  isGeneratedFile,
+  isGuardPath,
+} from "../drive/layout.ts";
 import { checkDriveName } from "../drive/names.ts";
 import { ApiError } from "../errors.ts";
 import { fileHash } from "../profiles/profile-index.ts";
@@ -145,28 +151,30 @@ type Resolved = {
 };
 
 /**
- * A folder of the drive as the file browser sees it: an agent's own folder, or Team files (`/team`). Every path is
+ * A folder of the drive as the file browser sees it: an agent's own folder, or Team files (Everyone's folder). Every path is
  * read and written through the drive's API with the admin token, so the folder itself is the boundary. Unlike every
  * other reader it follows links (the browser is for signed-in humans only), but only where the browsed folder may
- * lead: anywhere inside it, and from an agent's folder into Team files to read. A link to anywhere else (another
- * agent's folder, the server's own roots) is refused, and a write or a delete never goes through a link that leaves
+ * lead: anywhere inside it, and from an agent's folder into Everyone's to read. A link to anywhere else (another
+ * agent's folder, a project's, the server's own roots) is refused, and a write or a delete never goes through a link that leaves
  * the folder. A ChatGPT sign-in is never shown, however it is reached. A home volume has no drive path, so it can't
  * be browsed.
  */
 export class DriveFiles {
   constructor(
     private readonly drive: DriveClient,
-    /** An agent's folder (`/agents/<ref>`) or `/team`. */
+    /** An agent's folder (`/agents/<ref>`) or `EVERYONE`. */
     readonly root: string,
+    /** What changes go through: `drive.as(<person>)` where the drive should name who made them. */
+    private readonly writer: DriveClient = drive,
   ) {}
 
-  private get isTeam(): boolean {
-    return this.root === TEAM;
+  private get isEveryone(): boolean {
+    return this.root === EVERYONE;
   }
 
-  /** Throws 404 workspace_deleted when an agent's folder isn't there. Team files exist from the start. */
+  /** Throws 404 workspace_deleted when an agent's folder isn't there. Everyone's exists from boot. */
   private async checkRoot(): Promise<void> {
-    if (this.isTeam) return;
+    if (this.isEveryone) return;
     if ((await this.drive.stat(this.root))?.kind !== "dir")
       throw new ApiError(404, "workspace_deleted", "This agent's workspace no longer exists.");
   }
@@ -175,10 +183,11 @@ export class DriveFiles {
     if (isCredentialPath(p)) throw new ApiError(403, "credential_protected", CREDENTIAL_MESSAGE);
   }
 
-  /** Where a link may lead: inside the browsed folder, and from an agent's folder into Team files to read. */
+  /** Where a link may lead: inside the browsed folder, and from an agent's folder into Everyone's to read. */
   private reachable(p: string, access: Access): boolean {
+    if (isGuardPath(p)) return false;
     if (within(p, this.root)) return true;
-    return access === "read" && !this.isTeam && within(p, TEAM);
+    return access === "read" && !this.isEveryone && within(p, EVERYONE);
   }
 
   /**
@@ -187,7 +196,7 @@ export class DriveFiles {
    */
   private isGenerated(abs: string): boolean {
     return (
-      !this.isTeam && within(abs, this.root) && isGeneratedFile(abs.slice(this.root.length + 1))
+      !this.isEveryone && within(abs, this.root) && isGeneratedFile(abs.slice(this.root.length + 1))
     );
   }
 
@@ -203,6 +212,35 @@ export class DriveFiles {
   }
 
   /**
+   * What a link leads to in the end. Its target is walked one part at a time, because the drive itself follows a link
+   * in the middle of a path: each one is followed and checked here like the first. `hops` counts the links of the
+   * whole walk. Today the drive stores a link's direct target, not a path through another link; this doesn't rely on that.
+   */
+  private async follow(
+    link: DriveEntry,
+    access: Access,
+    hops: { n: number },
+  ): Promise<{ abs: string; entry: DriveEntry | undefined }> {
+    if (++hops.n > MAX_LINK_HOPS) throw new ApiError(422, "fs_error", "Too many links");
+    const check = (p: string) => {
+      this.refuseCredential(p);
+      if (!this.reachable(p, access)) throw new ApiError(403, "link_outside", OUTSIDE_MESSAGE);
+    };
+    const to = this.target(link);
+    check(to);
+    let abs = within(to, this.root) ? this.root : EVERYONE;
+    let entry = await this.drive.stat(abs);
+    for (const part of to.slice(abs.length).split("/").filter(Boolean)) {
+      abs = `${abs}/${part}`;
+      check(abs);
+      // Below a missing folder nothing exists; the path is still built.
+      if (entry) entry = await this.drive.stat(abs);
+      if (entry?.kind === "link") ({ abs, entry } = await this.follow(entry, access, hops));
+    }
+    return { abs, entry };
+  }
+
+  /**
    * Walks the segments from the root, following every link (a file's or a folder's) up to a bound, and checking each
    * step: a credential is refused at the path as asked and again at where a link leads, and a link may only lead where
    * the browsed folder reaches for `access`.
@@ -214,7 +252,7 @@ export class DriveFiles {
   ): Promise<Resolved> {
     const followLast = o.followLast ?? true;
     let cur = this.root;
-    let hops = 0;
+    const hops = { n: 0 };
     let linkTarget: string | undefined;
     let brokenLink = false;
     let missing = false;
@@ -224,19 +262,20 @@ export class DriveFiles {
       const last = i === segments.length - 1;
       cur = `${cur === "/" ? "" : cur}/${seg}`;
       this.refuseCredential(cur);
+      // A shared folder's guard isn't there for people, and nothing can take its name.
+      if (isGuardPath(cur))
+        throw access === "read"
+          ? notFound()
+          : new ApiError(422, "name_refused", DRIVE_NAME_REFUSED);
       // Below a missing folder nothing exists; the path is still built, so a save can name where it would go.
       if (missing) {
         entry = undefined;
         continue;
       }
       entry = await this.drive.stat(cur);
-      while (entry?.kind === "link" && (!last || followLast)) {
-        if (++hops > MAX_LINK_HOPS) throw new ApiError(422, "fs_error", "Too many links");
-        if (last && linkTarget === undefined) linkTarget = entry.linkTarget ?? undefined;
-        cur = this.target(entry);
-        this.refuseCredential(cur);
-        if (!this.reachable(cur, access)) throw new ApiError(403, "link_outside", OUTSIDE_MESSAGE);
-        entry = await this.drive.stat(cur);
+      if (entry?.kind === "link" && (!last || followLast)) {
+        if (last) linkTarget = entry.linkTarget ?? undefined;
+        ({ abs: cur, entry } = await this.follow(entry, access, hops));
         if (!entry && last) brokenLink = true;
       }
       if (!entry) missing = true;
@@ -256,15 +295,17 @@ export class DriveFiles {
         if (!r.entry) throw notFound();
         if (r.entry.kind !== "dir") throw new ApiError(422, "not_a_folder", "That isn't a folder.");
       }
-      const dirents = await this.drive.list(r.abs);
+      const dirents = (await this.drive.list(r.abs)).filter((e) => !isGuardPath(e.path));
       const rows = await Promise.all(
         dirents.map(async (d): Promise<FileEntry & { sort: number }> => {
           if (d.kind === "link") {
-            const to = this.target(d);
-            const info =
-              this.reachable(to, "read") && !isCredentialPath(to)
-                ? await this.drive.stat(to).catch(() => undefined)
-                : { kind: "file" as const, size: null, modifiedAt: "" };
+            const info = await this.follow(d, "read", { n: 0 }).then(
+              (to) => to.entry,
+              (e) =>
+                e instanceof ApiError
+                  ? { kind: "file" as const, size: null, modifiedAt: "" }
+                  : undefined,
+            );
             const kind: FileEntry["kind"] = info
               ? info.kind === "dir"
                 ? "folder"
@@ -395,7 +436,7 @@ export class DriveFiles {
       const current = cur ? fileHash(cur.body) : null;
       if (current !== baseHash) throw this.changed(current);
       try {
-        await this.drive.write(r.abs, content, cur ? { ifMatch: cur.etag } : { ifNoneMatch: "*" });
+        await this.writer.write(r.abs, content, cur ? { ifMatch: cur.etag } : { ifNoneMatch: "*" });
       } catch (e) {
         if (e instanceof DriveError && e.status === 412)
           throw this.changed(await this.currentHash(r.abs));
@@ -445,7 +486,7 @@ export class DriveFiles {
       if (r.entry && !o.replace) throw new ApiError(409, "exists", `${segments.at(-1)} exists.`);
       checkDriveName(r.abs);
       if (!r.entry) await this.requireFolder(r.abs);
-      await this.drive
+      await this.writer
         .write(
           r.abs,
           Buffer.isBuffer(body) ? body : Readable.from(capped(body, MAX_UPLOAD_BYTES)),
@@ -480,7 +521,7 @@ export class DriveFiles {
       checkDriveName(r.abs);
       if (r.entry || r.brokenLink) throw new ApiError(409, "exists", `${segments.at(-1)} exists.`);
       await this.requireFolder(r.abs);
-      await this.drive.setAnchor(r.abs, this.isTeam ? "on" : "off");
+      await this.writer.setAnchor(r.abs, this.isEveryone ? "on" : "off");
       return { path: segments.join("/") };
     } catch (e) {
       throw driveFailure(e);
@@ -501,7 +542,7 @@ export class DriveFiles {
       this.refuseGenerated(segments, r.abs);
       if (!r.entry) throw notFound();
       const now = Date.now();
-      await removeEntry(this.drive, r.entry);
+      await removeEntry(this.writer, r.entry);
       if (r.entry.kind === "link") return { undo: null };
       return { undo: { at: new Date(now - 1), undoUntil: new Date(now + UNDO_WINDOW_MS) } };
     } catch (e) {
@@ -519,7 +560,7 @@ export class DriveFiles {
         throw new ApiError(410, "undo_expired", "It can't be undone any more.");
       const r = await this.resolve(segments, "write", { followLast: false });
       if (r.entry) throw new ApiError(409, "exists", `${segments.at(-1)} exists.`);
-      await this.drive.restore(r.abs, at);
+      await this.writer.restore(r.abs, at);
     } catch (e) {
       throw driveFailure(e);
     }

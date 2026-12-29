@@ -22,7 +22,7 @@ import {
   readProfileCopy,
 } from "../agents/profile-copy.ts";
 import type { AgentRuntimes } from "../agents/runtimes.ts";
-import { type AclSync, syncAfterOrgChange } from "../drive/acl-sync.ts";
+import { type AclSync, orgChangeJobs } from "../drive/acl-sync.ts";
 import type { Workspace } from "../drive/workspace.ts";
 import { FieldError } from "../errors.ts";
 import type { SpawnArgs, SpawnResult } from "../mcp/tools/spawn-agent.ts";
@@ -98,8 +98,8 @@ export class SpawnService {
       closing(): boolean;
       /** Tells the browsers about the new agent once its transaction has committed. */
       publishPrincipal: PublishPrincipal;
-      /** Runners spec §7.3: the spawned agent's folder and its /team entry, before its brief is handed off. */
-      acl?: Pick<AclSync, "syncAgent" | "syncReportsOf" | "syncTeam">;
+      /** Runners spec §7.3: the spawned agent's folder and its /shared entry, before its brief is handed off. */
+      acl?: Pick<AclSync, "attempt">;
       random?: () => string;
       now?: () => number;
     },
@@ -359,7 +359,7 @@ export class SpawnService {
       await this.discard({ id: newId, ref: refOf(newId) });
       return out;
     }
-    await syncAfterOrgChange(this.d.acl, this.d.log, out.child.id, { team: true });
+    await this.d.acl?.attempt(orgChangeJobs(out.child.id, { shared: true }));
     await this.d.publishPrincipal(out.child.id);
     // §5.2 step 5: the status before the hand-off; both hand-offs are enqueued after boot, never awaited.
     const status = await router.handOffBrief(out.brief, out.child);

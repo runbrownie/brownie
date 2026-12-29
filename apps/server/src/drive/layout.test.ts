@@ -29,6 +29,6 @@ test("an Antigravity agent's home and account paths", () => {
 test("the agent's folder of a path below it, and of no other path", () => {
   expect(agentFolderOf("/agents/ab/uploads/x")).toBe("/agents/ab");
   expect(agentFolderOf("/agents/abc/x")).toBe("/agents/abc");
-  for (const path of ["/team/x", "/agents/ab", "/agents//x", "/agents/../x", "agents/ab/x"])
+  for (const path of ["/shared/x", "/agents/ab", "/agents//x", "/agents/../x", "agents/ab/x"])
     expect(() => agentFolderOf(path), path).toThrow("isn't in an agent's folder");
 });

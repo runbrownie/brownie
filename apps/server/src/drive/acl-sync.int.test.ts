@@ -15,8 +15,9 @@ import {
   agyHomeFolder,
   claudeConfigFolder,
   codexHomeFolder,
-  TEAM,
+  EVERYONE,
 } from "./layout.ts";
+import { driveInFolder } from "./testing/drive-in-folder.ts";
 import { DriveTokens, subjectOf } from "./tokens.ts";
 
 /**
@@ -73,7 +74,7 @@ describe.skipIf(!enabled)("the lists against mindmount", () => {
   };
 
   test("an agent on a Google account reads its token through its link and can't write it; another agent doesn't find it", async () => {
-    const admin = httpDriveClient({ url: url as string, token: (paths) => tokens.admin(paths) });
+    const admin = httpDriveClient({ url: url as string, token: (o) => tokens.admin(o) });
     const as = (id: string) =>
       httpDriveClient({ url: url as string, token: async () => tokens.workload(id, 0) });
     const [on, off] = [randomUUID(), randomUUID()];
@@ -115,7 +116,8 @@ describe.skipIf(!enabled)("the lists against mindmount", () => {
     const own = new DriveTokens(
       driveIssuer(secret as string, `int-roots-${randomUUID().slice(0, 8)}`),
     );
-    const admin = httpDriveClient({ url: url as string, token: (paths) => own.admin(paths) });
+    const admin = httpDriveClient({ url: url as string, token: (o) => own.admin(o) });
+    const acl = new AclSync({ db: t.db, drive: admin });
     const id = randomUUID();
     await insertAgent(t.sql, { id, handle: `roots-${id.slice(0, 8)}` });
     const agent = httpDriveClient({
@@ -130,7 +132,7 @@ describe.skipIf(!enabled)("the lists against mindmount", () => {
       const before = [{ principal: "tenant:*" as `group:${string}`, write: true }];
       for (const p of ["/", "/agents"]) await admin.setAcl(p, before);
       await admin.write(`/agents/${name}`, x);
-      await new AclSync({ db: t.db, drive: admin }).syncAll();
+      await acl.syncAll();
 
       // A path the agent may not see reads as missing, so the state is what counts.
       const refused = { status: expect.toBeOneOf([403, 404]) };
@@ -142,20 +144,25 @@ describe.skipIf(!enabled)("the lists against mindmount", () => {
       await agent.remove(`/agents/${name}`).catch(() => {});
       expect((await admin.read(`/agents/${name}`))?.body.toString()).toBe("x");
       // Its own folder stays in its place.
-      await expect(agent.move(folder, `${TEAM}/${name}`)).rejects.toMatchObject({ status: 403 });
+      await expect(agent.move(folder, `${EVERYONE}/${name}`)).rejects.toMatchObject({
+        status: 403,
+      });
       await expect(agent.removeFolder(folder)).rejects.toMatchObject({ status: 403 });
       expect((await admin.stat(folder))?.kind).toBe("dir");
 
       await agent.write(`${folder}/notes.md`, x);
       expect((await agent.read(`${folder}/notes.md`))?.body.toString()).toBe("x");
     } finally {
+      acl.stop();
+      // Everyone's folder is this tenant's: the next boot in this file makes its own.
+      await t.sql`update team_settings set everyone_folder_id = null`;
       await admin.remove(`/agents/${name}`);
       await admin.removeFolder(folder);
     }
   });
 
   test("an agent's folder that doesn't exist yet gets its first list", async () => {
-    const drive = httpDriveClient({ url: url as string, token: (paths) => tokens.admin(paths) });
+    const drive = httpDriveClient({ url: url as string, token: (o) => tokens.admin(o) });
     const id = randomUUID();
     await insertAgent(t.sql, { id, handle: `blank-${id.slice(0, 8)}` });
     const folder = agentFolder(testRef(id));
@@ -163,9 +170,11 @@ describe.skipIf(!enabled)("the lists against mindmount", () => {
     try {
       expect(await drive.stat(folder)).toBeUndefined();
 
-      await new AclSync({ db: t.db, drive, log: { warn: (o) => void warnings.push(o) } }).syncAgent(
-        id,
-      );
+      await new AclSync({
+        db: t.db,
+        drive,
+        log: { warn: (o) => void warnings.push(o), error() {} },
+      }).syncAgent(id);
 
       expect(warnings).toEqual([]);
       expect((await drive.stat(folder))?.kind).toBe("dir");
@@ -176,7 +185,7 @@ describe.skipIf(!enabled)("the lists against mindmount", () => {
   });
 
   test("after a change of manager, a config folder that is a link gets the new lists only inside the agent's folder", async () => {
-    const drive = httpDriveClient({ url: url as string, token: (paths) => tokens.admin(paths) });
+    const drive = httpDriveClient({ url: url as string, token: (o) => tokens.admin(o) });
     const key = randomUUID().slice(0, 8);
     const [former, next, id] = [randomUUID(), randomUUID(), randomUUID()];
     await insertAgent(t.sql, { id: former, handle: `former-${key}` });
@@ -187,7 +196,11 @@ describe.skipIf(!enabled)("the lists against mindmount", () => {
     const [claude, codex] = [claudeConfigFolder(ref), codexHomeFolder(ref)];
     const files = [`${folder}/mine/config.toml`, `${folder}/mine/rules/default.rules`];
     const warnings: object[] = [];
-    const acl = new AclSync({ db: t.db, drive, log: { warn: (o) => void warnings.push(o) } });
+    const acl = new AclSync({
+      db: t.db,
+      drive,
+      log: { warn: (o) => void warnings.push(o), error() {} },
+    });
     const both = (manager: string) => [subjectOf(id, 0), subjectOf(manager, 0)].sort();
     try {
       for (const p of [...files, `${elsewhere}/CLAUDE.md`]) await drive.write(p, Buffer.from("x"));
@@ -214,11 +227,12 @@ describe.skipIf(!enabled)("the lists against mindmount", () => {
   });
 
   test("the boot sync sets lists with a token for each agent's folder, and goes on after a refusal", async () => {
-    const drive = httpDriveClient({ url: url as string, token: (paths) => tokens.admin(paths) });
-    // Team files are shared with the other tests on this drive.
-    const setAcl = drive.setAcl;
-    drive.setAcl = async (p, entries) => (p === TEAM ? undefined : setAcl(p, entries));
     const key = randomUUID().slice(0, 8);
+    // A boot writes in `/shared` too, which the other tests on this drive use: it gets a folder as its whole drive.
+    const root = `/int-boot-${key}`;
+    const real = httpDriveClient({ url: url as string, token: (o) => tokens.admin(o) });
+    const drive = driveInFolder(real, root);
+    const settingsAt = (p: string) => settings(`${root}${p}`);
     const elsewhere = `/int-lists-${key}`;
     const make = async (name: string) => {
       const id = randomUUID();
@@ -241,8 +255,8 @@ describe.skipIf(!enabled)("the lists against mindmount", () => {
       await make("folder"),
       await make("plain"),
     ];
-    const all = [linked, inside, file, toFile, one, two, folder, plain];
     const warnings: object[] = [];
+    let acl: AclSync | undefined;
     const lead = async (a: { claude: string }) => {
       await drive.removeFolder(a.claude);
       await drive.link(a.claude, elsewhere);
@@ -264,20 +278,22 @@ describe.skipIf(!enabled)("the lists against mindmount", () => {
       after(drive, "stat", one.claude, () => lead(one));
       after(drive, "list", two.claude, () => lead(two));
 
-      await new AclSync({ db: t.db, drive, log: { warn: (o) => void warnings.push(o) } }).syncAll();
+      const log = { warn: (o: object) => void warnings.push(o), error() {} };
+      acl = new AclSync({ db: t.db, drive, log });
+      await acl.syncAll();
 
       for (const p of ["", "/CLAUDE.md", "/.claude-config", "/.claude-config/CLAUDE.md", "/rules"])
-        expect(await settings(`${elsewhere}${p}`), p).toEqual(none);
-      expect((await settings(`${inside.folder}/mine`)).history).toBe("off");
-      expect((await settings(`${inside.folder}/mine/CLAUDE.md`)).list).toEqual([
+        expect(await settingsAt(`${elsewhere}${p}`), p).toEqual(none);
+      expect((await settingsAt(`${inside.folder}/mine`)).history).toBe("off");
+      expect((await settingsAt(`${inside.folder}/mine/CLAUDE.md`)).list).toEqual([
         subjectOf(inside.id, 0),
       ]);
-      expect(await settings(`${toFile.folder}/note`)).toEqual(none);
+      expect(await settingsAt(`${toFile.folder}/note`)).toEqual(none);
       const refused = (a: { id: string; folder: string }, path: string) => ({
         agent: a.id,
         path,
         code: "outside_folder",
-        err: expect.objectContaining({ code: "outside_folder", folders: [a.folder] }),
+        err: expect.objectContaining({ code: "outside_folder", folders: [`${root}${a.folder}`] }),
       });
       expect(warnings).toHaveLength(5);
       expect(warnings).toEqual(
@@ -296,19 +312,20 @@ describe.skipIf(!enabled)("the lists against mindmount", () => {
       );
       // Every other folder has its settings.
       for (const a of [linked, inside, file, toFile, one, two, plain])
-        expect((await settings(a.folder)).list).toEqual([subjectOf(a.id, 0)]);
+        expect((await settingsAt(a.folder)).list).toEqual([subjectOf(a.id, 0)]);
       for (const a of [linked, toFile, one, two, plain]) {
-        expect((await settings(a.codex)).history).toBe("off");
-        expect((await settings(`${a.codex}/rules/default.rules`)).list).toEqual([
+        expect((await settingsAt(a.codex)).history).toBe("off");
+        expect((await settingsAt(`${a.codex}/rules/default.rules`)).list).toEqual([
           subjectOf(a.id, 0),
         ]);
       }
-      expect((await settings(plain.claude)).history).toBe("off");
-      expect((await settings(`${plain.claude}/CLAUDE.md`)).list).toEqual([subjectOf(plain.id, 0)]);
+      expect((await settingsAt(plain.claude)).history).toBe("off");
+      expect((await settingsAt(`${plain.claude}/CLAUDE.md`)).list).toEqual([
+        subjectOf(plain.id, 0),
+      ]);
     } finally {
-      for (const p of [...all.map((a) => a.claude), folder.folder])
-        if ((await drive.stat(p))?.kind === "link") await drive.unlink(p);
-      for (const p of [...all.map((a) => a.folder), elsewhere]) await drive.removeFolder(p);
+      acl?.stop();
+      await real.removeFolder(root);
     }
   });
 });

@@ -20,10 +20,11 @@ import {
   toBrowserConfig,
   toDockerConfig,
 } from "@brownie/shared";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { ConfigDocuments, DocOwner } from "../config-docs/documents.ts";
 import type { DriveClient } from "../drive/client.ts";
 import { agentFolder, avatarFile } from "../drive/layout.ts";
+import { liveAgent } from "../messaging/neighborhood.ts";
 import { parseAntigravityJson } from "../profiles/antigravity-json.ts";
 import { avatarStat, readAvatar } from "../profiles/avatar.ts";
 import { parseCodexToml, parseJson, parseYaml } from "../profiles/parse.ts";
@@ -325,23 +326,24 @@ export class AgentConfigStore {
     };
   }
 
-  /** Every agent with documents, by ref, as its principal id's documents' owners. */
-  private async agents(): Promise<{ ref: string; owner: DocOwner }[]> {
+  /** Every agent with documents (`live`: neither archived nor terminated), by ref, as its documents' owner. */
+  private async agents(live = false): Promise<{ ref: string; owner: DocOwner }[]> {
     const ids = await this.d.docs.owners("agent");
     if (ids.length === 0) return [];
     const rows = await this.d.db
       .select({ id: schema.principals.id, ref: schema.principals.ref })
       .from(schema.principals)
-      .where(inArray(schema.principals.id, ids));
+      .leftJoin(schema.agents, eq(schema.agents.id, schema.principals.id))
+      .where(and(inArray(schema.principals.id, ids), live ? liveAgent : undefined));
     return rows
       .map((r) => ({ ref: r.ref, owner: { kind: "agent", id: r.id } as DocOwner }))
       .sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
   }
 
-  /** Every agent with documents, with its parsed agent.yaml; null when the config is invalid. */
-  async all(): Promise<{ ref: string; yaml: AgentYaml | null }[]> {
+  /** Every agent with documents (`live`: those that haven't ended), with its parsed agent.yaml; null when invalid. */
+  async all(o: { live?: boolean } = {}): Promise<{ ref: string; yaml: AgentYaml | null }[]> {
     const out: { ref: string; yaml: AgentYaml | null }[] = [];
-    for (const a of await this.agents()) {
+    for (const a of await this.agents(o.live)) {
       const r = this.parse(await this.files(a.owner));
       out.push({ ref: a.ref, yaml: "yaml" in r ? r.yaml : null });
     }

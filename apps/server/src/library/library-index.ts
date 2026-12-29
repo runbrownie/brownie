@@ -170,11 +170,12 @@ export class LibraryIndex {
   /** The drive the skills are read from: every `dir` this class returns is a folder on it. */
   readonly drive: DriveClient;
   /** What was last mirrored to the drive from the server's disk, by drive folder (a fingerprint of the local files). */
-  private readonly mirrored = new Map<string, string>();
+  private readonly mirrored: Map<string, string>;
   private readonly profiles: () => ProfilesPort;
   private readonly kits: () => KitsPort;
   private readonly checkingSince: (id: string) => string | undefined;
   private readonly db: Db;
+  private readonly d: ConstructorParameters<typeof LibraryIndex>[0];
 
   constructor(d: {
     db: Db;
@@ -189,7 +190,11 @@ export class LibraryIndex {
     kits?: () => KitsPort;
     /** When a check was queued for a source, while one is queued or running (the sources service's). */
     checkingSince?: (id: string) => string | undefined;
+    /** Another instance's `mirrored`, so the two don't copy the same files twice (`through`). */
+    mirrored?: Map<string, string>;
   }) {
+    this.d = d;
+    this.mirrored = d.mirrored ?? new Map();
     this.db = d.db;
     this.store = d.store ?? dbStore(d.db, d.readModel);
     this.hostSkillsDir = hostSkillsDirOf(d);
@@ -197,6 +202,11 @@ export class LibraryIndex {
     this.profiles = d.profiles;
     this.kits = d.kits ?? (() => noKits);
     this.checkingSince = d.checkingSince ?? (() => undefined);
+  }
+
+  /** The same Library, its drive calls made through `drive`. */
+  through(drive: DriveClient): LibraryIndex {
+    return new LibraryIndex({ ...this.d, drive, mirrored: this.mirrored });
   }
 
   /** Where profile `profile` bundles skill `name` on the drive. */

@@ -244,7 +244,7 @@ describe("agyStatusCheck's token", () => {
       });
       expect(run).not.toHaveBeenCalled();
       expect(a.cap.lines).toEqual(REFUSED);
-      expect((await a.drive.read(FILE))?.body).toEqual(bytes);
+      expect(a.drive.files().get(FILE)).toEqual(bytes);
     }
   });
 
@@ -257,7 +257,7 @@ describe("agyStatusCheck's token", () => {
     const r = await agyStatusCheck({ drive: a.drive, run: () => run, log: a.cap.log })(KEY);
     expect(r.status).toBe("refused");
     expect(a.cap.lines).toEqual(REFUSED);
-    expect((await a.drive.read(FILE))?.body.equals(GOOD)).toBe(true);
+    expect(a.drive.files().get(FILE)?.equals(GOOD)).toBe(true);
   });
 });
 

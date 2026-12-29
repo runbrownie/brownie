@@ -8,10 +8,12 @@ import {
   undoDeleteSchema,
   uploadedFileSchema,
 } from "@brownie/shared";
+import type { FastifyRequest } from "fastify";
 import type { FastifyPluginAsyncZod } from "fastify-type-provider-zod";
 import { z } from "zod";
+import { signedInUser } from "../auth/scope.ts";
 import { DRIVE_TOO_LARGE } from "../drive/client.ts";
-import { TEAM } from "../drive/layout.ts";
+import { EVERYONE } from "../drive/layout.ts";
 import { ApiError } from "../errors.ts";
 import { DriveFiles, parseDrivePath } from "../files/drive-files.ts";
 import { asciiFileName, servedFileHeaders } from "../http/served-file.ts";
@@ -22,12 +24,15 @@ import { MAX_UPLOAD_BYTES } from "../uploads/store.ts";
 const wildcard = z.object({ "*": z.string().default("") });
 
 /**
- * Team files: the drive's `/team`, which every agent reads and writes and which keeps history. Any signed-in human
- * browses and changes it, as they do an agent's files. A delete happens at once and can be undone for a short while,
- * because the history lets the drive bring the file back.
+ * Team files: Everyone's folder, which every live agent reads and writes and which keeps history. Any signed-in human
+ * browses and changes it, as they do an agent's files, and the drive records each change as theirs. A delete happens
+ * at once and can be undone for a short while, because the history lets the drive bring the file back.
  */
 export const teamFilesRoutes: FastifyPluginAsyncZod = async (app) => {
-  const files = new DriveFiles(app.library.drive, TEAM);
+  const { drive } = app.library;
+  const files = new DriveFiles(drive, EVERYONE);
+  const filesAs = (req: FastifyRequest) =>
+    new DriveFiles(drive, EVERYONE, drive.as(signedInUser(req).id));
 
   // Scoped to this plugin: the editor sends a file's text as text/plain; an upload is a raw octet-stream body that the
   // route streams to the drive itself (a stream parser bypasses Fastify's bodyLimit: `DriveFiles.upload` counts).
@@ -99,7 +104,7 @@ export const teamFilesRoutes: FastifyPluginAsyncZod = async (app) => {
         if (!Buffer.isBuffer(req.body))
           throw new ApiError(415, "unsupported_media_type", "Send the file as text/plain.");
         return savedFileSchema.parse(
-          await files.save(segments, req.body, ifMatch === "none" ? null : ifMatch),
+          await filesAs(req).save(segments, req.body, ifMatch === "none" ? null : ifMatch),
         );
       }
       if (!type.startsWith("application/octet-stream"))
@@ -114,7 +119,7 @@ export const teamFilesRoutes: FastifyPluginAsyncZod = async (app) => {
         throw new ApiError(413, "too_large", DRIVE_TOO_LARGE);
       }
       try {
-        const out = await files.upload(segments, bodyStream(req.raw), {
+        const out = await filesAs(req).upload(segments, bodyStream(req.raw), {
           replace: req.query.replace === "1",
         });
         return reply.code(201).send(uploadedFileSchema.parse(out));
@@ -128,20 +133,20 @@ export const teamFilesRoutes: FastifyPluginAsyncZod = async (app) => {
   );
 
   app.post("/api/team-files/folders", { schema: { body: newFolderSchema } }, async (req, reply) => {
-    const out = await files.mkdir(parseDrivePath(req.body.path));
+    const out = await filesAs(req).mkdir(parseDrivePath(req.body.path));
     return reply.code(201).send(out);
   });
 
   /** Deletes at once; the answer carries what the undo needs, or no undo for a link. */
   app.delete("/api/team-files/*", { schema: { params: wildcard } }, async (req) => {
-    const { undo } = await files.remove(parseDrivePath(req.params["*"]));
+    const { undo } = await filesAs(req).remove(parseDrivePath(req.params["*"]));
     return deletedFileSchema.parse({
       undo: undo && { at: undo.at.toISOString(), undoUntil: undo.undoUntil.toISOString() },
     });
   });
 
   app.post("/api/team-files/undo", { schema: { body: undoDeleteSchema } }, async (req, reply) => {
-    await files.undoRemove(parseDrivePath(req.body.path), new Date(req.body.at));
+    await filesAs(req).undoRemove(parseDrivePath(req.body.path), new Date(req.body.at));
     return reply.code(204).send();
   });
 };

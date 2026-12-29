@@ -151,6 +151,8 @@ export const teamSettings = pgTable(
     iconHash: text("icon_hash"),
     /** This server's identity (drive paths and the address check). Generated once with the row; never written after. */
     serverId: uuid("server_id").notNull().defaultRandom(),
+    /** The drive id of Everyone's folder (projects spec §2.3). */
+    everyoneFolderId: uuid("everyone_folder_id"),
   },
   (t) => [check("team_settings_singleton", sql`${t.id} = 1`)],
 );

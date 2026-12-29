@@ -330,6 +330,7 @@ test("a missing auth.json link is re-created at start and by the sweep, and logg
       createCodexAdapter({ bins: { host: "codex", docker: "codex" } }),
     ]),
     generatedAcl: async () => [],
+    hasSharedFolder: async () => false,
     log: { info: log("info"), warn: log("warn") },
   });
   const link = `${codexHomeFolder("dev")}/auth.json`;
@@ -378,7 +379,7 @@ test("the sweep puts a link back with the token for that agent's folder", async 
   // Anything else in the link's place goes.
   await drive.write(`${codexHomeFolder("ag1")}/auth.json`, Buffer.from("own"));
   // One agent's folder that is refused leaves the others' links to be put back.
-  await drive.write("/elsewhere/x/f", Buffer.from("x"));
+  await drive.write("/elsewhere/x/config.toml", Buffer.from(""));
   await drive.link(codexHomeFolder("ag2"), "/elsewhere/x");
 
   await refresher([{ accountKey: a, credential: "ChatGPT", agents }]).run();
@@ -583,8 +584,8 @@ const REFUSED = (a: string) => ({
 
 test("a refused account file leaves the sign-in as it was, and the sweep goes on to the others", async () => {
   const [refused, other] = [await signedIn(), await signedIn()];
-  await leadElsewhere(refused.a);
   const etag = (await drive.stat(accountFile(refused.a)))?.etag;
+  await leadElsewhere(refused.a);
   await drive.write(`${codexHomeFolder("ag1")}/config.toml`, Buffer.from(""));
   await drive.write(`${codexHomeFolder("ag1")}/auth.json`, Buffer.from("own"));
   const agents = [{ id: randomUUID(), ref: "ag1", handle: "ag1" }];
@@ -595,7 +596,8 @@ test("a refused account file leaves the sign-in as it was, and the sweep goes on
   ]).run();
 
   expect(await refused.row()).toEqual(refused.before);
-  expect((await drive.read(accountFile(refused.a)))?.body).toEqual(refused.file);
+  expect(drive.files().get(accountFile(refused.a))).toEqual(refused.file);
+  expect(drive.files().has("/elsewhere/x/auth.json")).toBe(false);
   expect((await drive.read(`${codexHomeFolder("ag1")}/auth.json`))?.body.toString()).toBe("own");
   expect(logs.filter((l) => l.level !== "info")).toEqual([REFUSED(refused.a)]);
   expect((await tokensOf(other.a)).refresh_token).toBe("rt-2");
@@ -633,7 +635,8 @@ test.each(["answers", "times out"])(
 
     expect(codex.runs).toBe(1);
     expect(await s.row()).toEqual(s.before);
-    expect((await drive.read(accountFile(s.a)))?.body).toEqual(s.file);
+    expect(drive.files().get(accountFile(s.a))).toEqual(s.file);
+    expect(drive.files().has("/elsewhere/x/auth.json")).toBe(false);
     expect(logs).toContainEqual(REFUSED(s.a));
     expect(JSON.stringify(logs)).not.toMatch(/rt-\d|at-new/);
   },
@@ -643,7 +646,8 @@ test("a model list whose write-back is refused still answers, and changes nothin
   const s = await signedIn();
   modelListCodex({ refreshes: true, during: () => leadElsewhere(s.a) });
   expect((await listModels(s.a)).map((m) => m.id)).toEqual(["gpt-6-luna"]);
-  expect((await drive.read(accountFile(s.a)))?.body).toEqual(s.file);
+  expect(drive.files().get(accountFile(s.a))).toEqual(s.file);
+  expect(drive.files().has("/elsewhere/x/auth.json")).toBe(false);
   expect(await s.row()).toEqual(s.before);
   expect(logs).toContainEqual(REFUSED(s.a));
 });

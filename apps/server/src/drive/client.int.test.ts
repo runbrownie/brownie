@@ -43,7 +43,7 @@ const enabled = process.env.BROWNIE_DRIVE_TESTS === "1" && !!url && !!secret;
 
 describe.skipIf(!enabled)("httpDriveClient against mindmount", () => {
   const tokens = new DriveTokens(driveIssuer(secret as string));
-  const make = () => httpDriveClient({ url: url as string, token: (paths) => tokens.admin(paths) });
+  const make = () => httpDriveClient({ url: url as string, token: (o) => tokens.admin(o) });
   const get = async (route: string, path: string) => {
     const res = await fetch(`${url}${route}?${new URLSearchParams({ path })}`, {
       headers: { authorization: `Bearer ${await tokens.admin()}` },
@@ -52,7 +52,6 @@ describe.skipIf(!enabled)("httpDriveClient against mindmount", () => {
     return res.json();
   };
   driveContract(make, {
-    followsFolderLinks: true,
     settingsOf: async (_, path) => {
       const acl = (await get("/v1/acl", path)) as components["schemas"]["AclResponse"];
       const { anchors } = (await get(
@@ -198,6 +197,7 @@ describe.skipIf(!enabled)("httpDriveClient against mindmount", () => {
           createCodexAdapter({ bins: { host: "codex", docker: "codex" } }),
         ]),
         generatedAcl: async () => [],
+        hasSharedFolder: async () => false,
         log: { info() {}, warn: (o) => void warned.push(o) },
       });
       const dir = `${folder}/skills/mine`;
@@ -257,6 +257,7 @@ describe.skipIf(!enabled)("httpDriveClient against mindmount", () => {
         createAgyAdapter({ bins: { host: "agy", docker: "agy" } }),
       ]),
       generatedAcl: async () => [],
+      hasSharedFolder: async () => false,
       onSignInLost: async (_kind, accountKey) => void lost.push(accountKey),
     });
     const start = () =>

@@ -201,6 +201,11 @@ export interface RunnerIsolation {
    */
   stop(owner: WorkloadRef, agentId?: string): Promise<StopResult>;
   /**
+   * After a `stop`: whether the owner's drive mount has ended here, once an end that is under way is over. False when it
+   * still runs or that isn't known. Absent where `stop` itself answers only then (Docker).
+   */
+  mountEnded?(owner: WorkloadRef): Promise<boolean>;
+  /**
    * Terminate or move: stop, then delete what Brownie made for the workload (an owned home, Docker-inside data,
    * browser profile, share folder, network); a "user" home is never touched. With `agentId`, that process left, and
    * only the last one out removes it (B1), as for `stop`. `force` is the last resort after a stop that failed: Docker

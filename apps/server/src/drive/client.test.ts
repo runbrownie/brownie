@@ -1,11 +1,14 @@
+import { createServer, type RequestListener } from "node:http";
+import type { AddressInfo } from "node:net";
 import Fastify from "fastify";
-import { describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test } from "vitest";
 import {
   DRIVE_OUTSIDE_FOLDER,
   DRIVE_TOO_LARGE,
   type DriveClient,
   DriveError,
   httpDriveClient,
+  noAnswer,
 } from "./client.ts";
 
 const meta = (name: string) => ({
@@ -42,7 +45,7 @@ describe("httpDriveClient with an injected fetch", () => {
     });
     const err = await drive.write("/d/big", Buffer.from("x")).catch((e) => e);
     expect(err).toBeInstanceOf(DriveError);
-    expect(err).toMatchObject({ status: 502, code: "drive_error" });
+    expect(err).toMatchObject({ status: 502, code: "connection_lost" });
   });
 
   test.each([
@@ -126,13 +129,170 @@ describe("httpDriveClient with an injected fetch", () => {
   });
 });
 
+/** The client over a real connection to a server that does what `handle` says. */
+async function over(handle: RequestListener, timeoutMs?: number) {
+  const server = createServer(handle);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const close = () =>
+    new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+  onTestFinished(close);
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return { drive: httpDriveClient({ url, token: async () => "t", timeoutMs }), close };
+}
+
+describe("a drive that doesn't answer", () => {
+  test.each<[string, RequestListener]>([
+    ["never answers", () => {}],
+    [
+      "stops in the middle of its answer",
+      (_req, res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.write("{");
+      },
+    ],
+  ])("a call to a drive that %s fails with a timeout", async (_, handle) => {
+    const { drive } = await over(handle, 20);
+    for (const call of [drive.setAcl("/d", []), drive.find(["x"]), drive.read("/d/f")]) {
+      const err = await call.catch((e) => e);
+      expect(err).toMatchObject({ status: 504, code: "timeout" });
+      expect(noAnswer(err)).toBe(true);
+    }
+  });
+
+  test("a write's own limit takes the place of the client's", async () => {
+    const { drive } = await over((req, res) => {
+      req.resume();
+      setTimeout(() => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+      }, 200);
+    }, 50);
+    const body = Buffer.from("x");
+    await expect(drive.write("/d/f", body)).rejects.toMatchObject({ code: "timeout" });
+    await expect(drive.write("/d/f", body, { timeoutMs: 5000 })).resolves.toBeDefined();
+  });
+
+  test.each<[string, RequestListener]>([
+    ["before its answer", (req) => req.socket.destroy()],
+    [
+      "in the middle of its answer",
+      (_req, res) => {
+        res.writeHead(200, { "content-type": "application/json", "content-length": "100" });
+        res.write("{", () => res.destroy());
+      },
+    ],
+  ])("a connection dropped %s is a lost connection", async (_, handle) => {
+    const { drive } = await over(handle);
+    const err = await drive.setAcl("/d", []).catch((e) => e);
+    expect(err).toMatchObject({ status: 502, code: "connection_lost" });
+    expect(noAnswer(err)).toBe(true);
+  });
+
+  test.each<[string, RequestListener, string]>([
+    [
+      "hangs",
+      (_req, res) => {
+        res.writeHead(500, { "content-type": "application/json" });
+        res.write("{");
+      },
+      "timeout",
+    ],
+    [
+      "is cut off",
+      (_req, res) => {
+        res.writeHead(500, { "content-type": "application/json", "content-length": "100" });
+        res.write("{", () => res.destroy());
+      },
+      "connection_lost",
+    ],
+  ])("an error whose body %s is no answer", async (_, handle, code) => {
+    const { drive } = await over(handle, 200);
+    const err = await drive.setAcl("/d", []).catch((e) => e);
+    expect(err).toMatchObject({ code });
+    expect(noAnswer(err)).toBe(true);
+  });
+
+  test("a refused connection is a lost connection, and a refusal the drive answers isn't", async () => {
+    const { drive, close } = await over((_req, res) => {
+      res.writeHead(503, { "content-type": "application/json" });
+      res.end(JSON.stringify({ code: "unavailable", message: "later" }));
+    }, 5000);
+    const refusal = await drive.setAcl("/d", []).catch((e) => e);
+    expect(refusal).toMatchObject({ status: 503, code: "unavailable" });
+    expect(noAnswer(refusal)).toBe(false);
+    await close();
+    expect(await drive.setAcl("/d", []).catch((e) => e)).toMatchObject({ code: "connection_lost" });
+  });
+});
+
+test("find asks for at most 1000 ids at a time, the drive's limit", async () => {
+  const asked: number[] = [];
+  const drive = httpDriveClient({
+    url: "http://drive",
+    token: async () => "t",
+    fetch: async (_input, init) => {
+      const { node_ids } = JSON.parse(String(init?.body)) as { node_ids: string[] };
+      asked.push(node_ids.length);
+      return jsonRes({
+        entries: node_ids.map((id) => ({ ...meta(id), kind: "dir", node_id: id })),
+      });
+    },
+  });
+  const ids = Array.from({ length: 1001 }, (_, i) => `n${i}`);
+  expect((await drive.find(ids)).size).toBe(1001);
+  expect(asked).toEqual([1000, 1]);
+});
+
+describe("a client acting for a person", () => {
+  test("asks for that person's token, and leaves the server's client as it was", async () => {
+    const sent: (string | null)[] = [];
+    const drive = httpDriveClient({
+      url: "http://drive",
+      token: async ({ act }) => act ?? "server",
+      fetch: async (_input, init) => {
+        sent.push(new Headers(init?.headers).get("authorization"));
+        return jsonRes(meta("a"));
+      },
+    });
+    await drive.as("person-1").write("/d/a", Buffer.from("x"));
+    await drive.stat("/d/a");
+    expect(sent).toEqual(["Bearer person-1", "Bearer server"]);
+  });
+
+  test("acts for the last person named", async () => {
+    const sent: (string | null)[] = [];
+    const drive = httpDriveClient({
+      url: "http://drive",
+      token: async ({ act }) => act ?? "server",
+      fetch: async (_input, init) => {
+        sent.push(new Headers(init?.headers).get("authorization"));
+        return jsonRes(meta("a"));
+      },
+    });
+    const first = drive.as("person-1");
+    await first.as("person-2").stat("/d/a");
+    await first.stat("/d/a");
+    expect(sent).toEqual(["Bearer person-2", "Bearer person-1"]);
+  });
+
+  test("keeps the call timeout", async () => {
+    const { drive } = await over(() => {}, 50);
+    await expect(drive.as("person-1").as("person-2").stat("/d")).rejects.toMatchObject({
+      code: "timeout",
+    });
+  });
+});
+
 describe("a client for given folders", () => {
   /** Answers every call, and keeps the folders of each token sent (`undefined`: the whole drive). */
   const recording = (answer = () => jsonRes({ ...meta("a"), entries: [] })) => {
     const sent: unknown[] = [];
     const drive = httpDriveClient({
       url: "http://drive",
-      token: async (paths) => JSON.stringify({ paths }),
+      token: async ({ paths }) => JSON.stringify({ paths }),
       fetch: async (_input, init) => {
         const bearer = new Headers(init?.headers).get("authorization") as string;
         sent.push(JSON.parse(bearer.slice("Bearer ".length)).paths);
@@ -147,6 +307,7 @@ describe("a client for given folders", () => {
   test.each<[string, (d: DriveClient) => Promise<unknown>, string[] | undefined]>([
     ["stat", (d) => d.stat("/a/f"), undefined],
     ["list", (d) => d.list("/a"), undefined],
+    ["find", (d) => d.find(["x"]), undefined],
     ["read", (d) => d.read("/a/f"), own],
     ["readStream", (d) => d.readStream("/a/f"), own],
     ["write", (d) => d.write("/a/f", body), own],
@@ -214,8 +375,8 @@ describe("a client for given folders", () => {
   describe("a write whose connection the drive closes", () => {
     const CLOSED = {
       status: 502,
-      code: "drive_error",
-      message: "The drive closed the connection during the write.",
+      code: "connection_lost",
+      message: "The connection to the drive failed.",
     };
     const OUTSIDE = {
       status: 403,
@@ -228,7 +389,7 @@ describe("a client for given folders", () => {
       const sent: string[] = [];
       const drive = httpDriveClient({
         url: "http://drive",
-        token: async (paths) => JSON.stringify(paths ?? "all"),
+        token: async ({ paths }) => JSON.stringify(paths ?? "all"),
         fetch: async (input, init) => {
           const token = new Headers(init?.headers).get("authorization")?.slice("Bearer ".length);
           sent.push(`${init?.method} ${new URL(String(input)).pathname} ${token}`);
@@ -283,4 +444,63 @@ describe("a client for given folders", () => {
       expect(sent).toEqual(['PUT /v1/files/a/f ["/a"]']);
     });
   });
+});
+
+describe("a client for given folders and a person", () => {
+  const both: [string, (d: DriveClient) => DriveClient][] = [
+    ["as, then within", (d) => d.as("person-1").within(["/a"])],
+    ["within, then as", (d) => d.within(["/a"]).as("person-1")],
+    ["another person before", (d) => d.as("person-2").within(["/a"]).as("person-1")],
+  ];
+
+  test.each(both)("%s: one token has both, and a look the person only", async (_, client) => {
+    const sent: unknown[] = [];
+    const drive = httpDriveClient({
+      url: "http://drive",
+      token: async (o) => JSON.stringify(o),
+      fetch: async (_input, init) => {
+        const bearer = new Headers(init?.headers).get("authorization") as string;
+        sent.push(JSON.parse(bearer.slice("Bearer ".length)));
+        return jsonRes({ ...meta("a"), entries: [] });
+      },
+    });
+    const d = client(drive);
+    await d.write("/a/f", Buffer.from("x"));
+    await d.link("/a/l", "/library/x");
+    for (const look of [d.stat("/a/f"), d.list("/a"), d.find(["x"])]) await look;
+    await drive.write("/a/f", Buffer.from("x"));
+    const act = "person-1";
+    expect(sent).toEqual([
+      { act, paths: ["/a"] },
+      { act, paths: ["/a", "/library/x"] },
+      { act },
+      { act },
+      { act },
+      {},
+    ]);
+    expect(() => d.within(["/a"])).toThrow("already limited");
+  });
+
+  test.each(both)("%s: the client's timeout and a write's own are kept", async (_, client) => {
+    const { drive } = await over((req, res) => {
+      req.resume();
+      setTimeout(() => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("{}");
+      }, 200);
+    }, 50);
+    const [d, body] = [client(drive), Buffer.from("x")];
+    for (const call of [d.write("/a/f", body), d.setAcl("/a", []), d.stat("/a")])
+      await expect(call).rejects.toMatchObject({ code: "timeout" });
+    await expect(d.write("/a/f", body, { timeoutMs: 5000 })).resolves.toBeDefined();
+  });
+});
+
+test("the read after a write whose connection closed has the write's own limit", async () => {
+  const { drive } = await over((req) => {
+    if (req.method === "PUT") req.socket.destroy();
+  });
+  await expect(
+    drive.within(["/a"]).write("/a/f", Buffer.from("x"), { timeoutMs: 50 }),
+  ).rejects.toMatchObject({ code: "connection_lost" });
 });

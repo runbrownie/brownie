@@ -49,6 +49,7 @@ export * from "./org-tools.ts";
 export * from "./preview.ts";
 export * from "./principals.ts";
 export * from "./profiles.ts";
+export * from "./project-names.ts";
 export * from "./push.ts";
 export * from "./ref.ts";
 export * from "./runners.ts";

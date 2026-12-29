@@ -11,25 +11,26 @@ export function subjectOf(principalId: string, generation: number): string {
 }
 
 export class DriveTokens {
-  /** By the set of folders each token is for. */
+  /** By the principal and the set of folders each token is for. */
   readonly #admin = new Map<string, { token: string; renewAt: number }>();
 
   constructor(private readonly issuer: DriveIssuer) {}
 
   /**
-   * The server's own token (ACLs, anchors, links, copies, the file browser), cached. With `paths` it is for those
-   * folders only.
+   * The server's own token (ACLs, anchors, links, copies, the file browser), cached. With `act`, the same rights for
+   * that principal's action. With `paths`, for those folders only.
    */
-  async admin(paths?: readonly string[]): Promise<string> {
+  async admin({ act, paths }: { act?: string; paths?: readonly string[] } = {}): Promise<string> {
     const now = Date.now();
     const folders = paths && [...paths].sort();
-    const key = JSON.stringify(folders ?? null);
+    const key = JSON.stringify([act ?? null, folders ?? null]);
     const cached = this.#admin.get(key);
     if (cached && now < cached.renewAt) return cached.token;
     const token = this.issuer.sign({
       sub: "brownie",
       scope: "fs:admin",
       ttlSeconds: ADMIN_TTL_SECONDS,
+      act,
       paths: folders,
     });
     for (const [k, t] of this.#admin) if (now >= t.renewAt) this.#admin.delete(k);

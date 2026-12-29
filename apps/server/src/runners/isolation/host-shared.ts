@@ -1,11 +1,12 @@
 import { chmodSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { AgentStartError } from "../../agents/errors.ts";
+import { AgentArchivedError, AgentStartError, AgentTerminatedError } from "../../agents/errors.ts";
 import type { EventStore } from "../../agents/event-store.ts";
 import { ENV_ALLOWLIST } from "../../agents/runtime-spec.ts";
 import { workspaceOwner } from "../../agents/workspace-owner.ts";
 import { FUSE_ALLOW_OTHER, fuseAllowOther, MOUNT_FAILED } from "../../drive/mount-config.ts";
+import type { DriveTokens } from "../../drive/tokens.ts";
 import type { AgentRecord } from "../../principals/principal-store.ts";
 import { SYSTEM } from "../../principals/viewer.ts";
 import type { WorkspaceHosts } from "../../runtime/workspace-host.ts";
@@ -180,6 +181,30 @@ export function othersLiveIn(
   return agentId === undefined
     ? (hosts?.live(owner.ownerId).size ?? 0) > 0
     : (hosts?.othersLive(owner.ownerId, agentId) ?? false);
+}
+
+/**
+ * The drive generation of a workspace's owner, its row read at each call. Throws for an owner that is archived,
+ * terminated or gone: it gets no drive token (its mount's writes stop there, and a start of it fails).
+ */
+export async function ownerDriveGeneration(
+  store: Pick<EventStore, "agentByIdSystem">,
+  ownerId: string,
+): Promise<number> {
+  const owner = await store.agentByIdSystem(ownerId);
+  if (!owner) throw new Error(`No agent ${ownerId}: it gets no drive token.`);
+  if (owner.terminatedAt) throw new AgentTerminatedError(owner.handle);
+  if (owner.archivedAt) throw new AgentArchivedError(owner.handle);
+  return owner.driveGeneration;
+}
+
+/** A drive token for a workspace's owner, only while it is live (`ownerDriveGeneration`). */
+export async function ownerDriveToken(
+  store: Pick<EventStore, "agentByIdSystem">,
+  tokens: Pick<DriveTokens, "workload">,
+  ownerId: string,
+): Promise<string> {
+  return tokens.workload(ownerId, await ownerDriveGeneration(store, ownerId));
 }
 
 /** The agent's `runtime_journal`; a failed read throws (the process did exit, but nothing could be verified or reaped). */

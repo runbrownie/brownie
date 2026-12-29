@@ -59,10 +59,10 @@ import { Vault } from "./crypto/vault.ts";
 import { type AccountCarrier, accountCarriers } from "./drive/account-carriers.ts";
 import { AclSync, type SkillCarrier } from "./drive/acl-sync.ts";
 import { type DriveClient, httpDriveClient } from "./drive/client.ts";
-import { checkDriveIssuer, driveIssuer } from "./drive/issuer.ts";
+import { checkDriveIssuer, checkDriveVersion, driveIssuer } from "./drive/issuer.ts";
 import { MOUNT_IMAGE } from "./drive/mount-config.ts";
 import { DrivePrepare } from "./drive/prepare.ts";
-import { skillCarriers } from "./drive/skill-carriers.ts";
+import { answeredReads, skillCarriers } from "./drive/skill-carriers.ts";
 import { DriveTokens } from "./drive/tokens.ts";
 import { Workspace } from "./drive/workspace.ts";
 import { registerErrorHandlers } from "./errors.ts";
@@ -177,6 +177,7 @@ import type { VolumeUsage } from "./runners/isolation/docker/volumes.ts";
 import { DockerIsolation } from "./runners/isolation/docker.ts";
 import { HostIsolation } from "./runners/isolation/host.ts";
 import { hostBwnDir, writeHostBwn } from "./runners/isolation/host-bin.ts";
+import { ownerDriveGeneration } from "./runners/isolation/host-shared.ts";
 import { SshHostIsolation } from "./runners/isolation/ssh-host.ts";
 import { createMoveOnStart } from "./runners/move.ts";
 import type { RunnerRegistry } from "./runners/registry.ts";
@@ -404,6 +405,9 @@ export function loggerOptions(config: Config) {
   };
 }
 
+/** The longest any one drive call in the lists' queue may take (projects spec §2.3). */
+const ACL_TIMEOUT_MS = 10_000;
+
 export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyInstance> {
   const app = Fastify({
     logger: deps.logger ?? loggerOptions(config),
@@ -422,9 +426,10 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   // Spec §7.2: the drive must accept this server's tokens before anything else boots.
   const driveTokens = new DriveTokens(driveIssuer(config.secretKey));
   const drive =
-    deps.drive ??
-    httpDriveClient({ url: config.driveUrl, token: (paths) => driveTokens.admin(paths) });
+    deps.drive ?? httpDriveClient({ url: config.driveUrl, token: (o) => driveTokens.admin(o) });
   await checkDriveIssuer(drive, config.driveUrl);
+  // A test's own drive has no server to ask.
+  if (!deps.drive) await checkDriveVersion(config.driveUrl);
   // Spec §7.3: the full reconcile, once: every carrier's ACL from the org chart as it is now.
   // The skills' carriers read the config store, the kits and the Library, which exist further down.
   let carriers: (() => Promise<SkillCarrier[]>) | undefined;
@@ -432,17 +437,28 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   let googleAccounts: (() => Promise<AccountCarrier[]>) | undefined;
   // Set once the ChatGPT refresh exists, further down; never in a test that leaves it off.
   let checkAccountLinks: (() => void) | undefined;
+  // Its queue waits for every call, so a drive that hangs must fail one. Everyone else's calls may take long (a file).
+  const aclDrive =
+    deps.drive ??
+    httpDriveClient({
+      url: config.driveUrl,
+      token: (o) => driveTokens.admin(o),
+      timeoutMs: ACL_TIMEOUT_MS,
+    });
   const acl = new AclSync({
     db: deps.db,
-    drive,
+    drive: aclDrive,
+    log: app.log,
     skillCarriers: async () => (carriers ? carriers() : []),
     // Unknown until the read model exists: no account's list is written before then.
     accountCarriers: async () => (accounts ? accounts() : null),
     googleCarriers: async () => (googleAccounts ? googleAccounts() : null),
     onAccountsSynced: () => checkAccountLinks?.(),
-    log: app.log,
   });
-  await acl.syncAll();
+  await acl.syncAll().catch((err) => {
+    acl.stop();
+    throw err;
+  });
 
   const lock = new KeyedMutex();
   const configStore = new AgentConfigStore({
@@ -656,7 +672,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     ? undefined
     : {
         tokens: driveTokens,
-        generationOf: async (id: string) => (await store.agentByIdSystem(id))?.driveGeneration ?? 0,
+        generationOf: (id: string) => ownerDriveGeneration(store, id),
         mountImage: MOUNT_IMAGE,
       };
   const runners = await bootRunners({
@@ -818,6 +834,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     library,
     harnesses,
     generatedAcl: (ownerId) => acl.generatedAcl(ownerId),
+    hasSharedFolder: (path) => acl.hasSharedFolder(path),
     log: app.log,
     onSignInLost: (kind, accountKey, etag) => signInLost.raise(kind, accountKey, { etag }),
   });
@@ -1062,15 +1079,32 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     runners,
     secretNames: dbSecretNames(deps.db),
     hiddenCarriers: dbHiddenCarriers(deps.db),
-    carriersChanged: async () => {
-      await acl.syncSkills();
-      await acl.syncAccounts();
-    },
+    // Each on its own: one that fails is tried again and doesn't keep back the other.
+    carriersChanged: () => acl.attempt([{ kind: "skills" }, { kind: "accounts" }]),
     // Docker inside spec §5.4: a capability turned on resolves the agent's open request for it.
     onCapabilityOn: (agentId, capability, actor) =>
       forms.resolveAlreadyOn(agentId, capability, actor),
   });
-  carriers = skillCarriers({ configs: configStore, kits, library });
+  // Read in the lists' queue, so through its drive client: each call has a limit, the read as a whole has none.
+  const reads = answeredReads(aclDrive);
+  const readLibrary = library.through(reads.drive);
+  const whoHasSkills = skillCarriers({
+    configs: new AgentConfigStore({
+      db: deps.db,
+      docs: new ConfigDocuments(deps.db),
+      drive: reads.drive,
+      lock,
+    }),
+    kits: new KitIndex({
+      db: deps.db,
+      drive: reads.drive,
+      library: readLibrary,
+      readModel,
+      policy,
+    }),
+    library: readLibrary,
+  });
+  carriers = () => reads.read(whoHasSkills);
   await acl.syncSkills();
   await acl.syncAccounts();
   // S9: schedules (a `next_run_at` column and one in-process timer), started after boot reconciliation, stopped first.
@@ -1529,6 +1563,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
   app.addHook("onClose", async () => {
     // A send still waiting for a boot that failed must not hold the agent listener open.
     router.close();
+    acl.stop();
     unwatchRunners?.();
     await push.stop();
     expiryCheck.stop();
