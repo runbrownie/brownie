@@ -159,12 +159,19 @@ test("approve hands access_approved to a live runtime before it asks for the res
     ?.emit(...ev.fullTurn("sess-1"));
   await rt.settled();
   let queuedAtRestart: (string | undefined)[] | undefined;
-  // The restart is a runtime job queued at this call: what the runtime holds now is what the restarted process reads.
-  restart.mockImplementation(async () => {
-    queuedAtRestart = rt.queueItems().map((i) => i.body);
-  });
+  // The restart is a runtime job queued at this call, behind the adoption: what the runtime holds when that job runs is
+  // what the restarted process reads. `current` is read inside the real job; answering nothing restarts nothing.
+  restart.mockImplementation(() =>
+    rt.requestRestart({
+      current: async () => {
+        queuedAtRestart = rt.queueItems().map((i) => i.body);
+        return undefined;
+      },
+    }),
+  );
 
   expect((await approve(id)).statusCode).toBe(200);
+  await rt.settled();
   expect(queuedAtRestart).toContain(`<@${samRef}> approved your request: your browser is on.`);
 });
 
