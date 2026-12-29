@@ -177,6 +177,7 @@ jobs:
       # The server's config requires it; `drive-issuer-key` prints before touching the database.
       DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/brownie
       BROWNIE_DRIVE_URL: http://127.0.0.1:7070
+      BROWNIE_TEST_SMALL_IMAGE: mirror.gcr.io/library/busybox@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -225,10 +226,13 @@ jobs:
           sudo mount --bind /var/lib/docker/brownie-share /var/lib/docker/brownie-share
           sudo mount --make-rshared /var/lib/docker/brownie-share
           sudo findmnt -o TARGET,PROPAGATION --target /var/lib/docker/brownie-share
+      # attach.int.test.ts runs its hardening cases on this small image and never pulls it itself.
+      - run: docker pull "$BROWNIE_TEST_SMALL_IMAGE"
       # One file at a time: each starts whole workloads, and picks their subnets without knowing of the others.
       - run: >-
           pnpm vitest run --no-file-parallelism
           apps/server/src/runtime/docker/archive-saves.int.test.ts
+          apps/server/src/runtime/docker/attach.int.test.ts
           apps/server/src/runtime/docker/docker.int.test.ts
           apps/server/src/runtime/docker/drive-boundary.int.test.ts
           apps/server/src/runtime/docker/file-history.int.test.ts
