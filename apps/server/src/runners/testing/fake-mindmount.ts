@@ -8,7 +8,8 @@ import path from "node:path";
  * `.mindmount/status`, as a ready mount does, then serves until SIGTERM, or until its test is over: the test process or
  * the process that started it is gone, or this binary is (the test removed its scratch folder). The parent alone isn't
  * enough: over SSH it is a shell on the host that waits for the mount, so each would keep the other alive. The mount
- * point stays a plain folder.
+ * point stays a plain folder, and ending takes `.mindmount` with it, as an unmount leaves the folder it covered: a
+ * status file left behind would make the next start look ready before its process had done anything.
  */
 export function fakeMindmount(dir: string): string {
   mkdirSync(dir, { recursive: true });
@@ -17,14 +18,16 @@ export function fakeMindmount(dir: string): string {
     bin,
     `#!/bin/sh
 mp="$2"
+state="$(dirname "$0")/$(printf %s "$mp" | sha1sum | cut -c1-40).state"
+unmounted() { rm -rf "$mp/.mindmount"; echo unmounted > "$state"; }
+parent=$PPID
+trap 'unmounted; exit 0' TERM
+# The status file says "ready", so it comes last: a start may stop this process the moment it sees it.
+echo mounted > "$state"
 mkdir -p "$mp/.mindmount"
 echo ok > "$mp/.mindmount/status"
-state="$(dirname "$0")/$(printf %s "$mp" | sha1sum | cut -c1-40).state"
-echo mounted > "$state"
-parent=$PPID
-trap 'echo unmounted > "$state"; exit 0' TERM
 while kill -0 "$parent" 2>/dev/null && kill -0 ${process.pid} 2>/dev/null && [ -e "$0" ]; do sleep 0.2; done
-[ ! -e "$0" ] || echo unmounted > "$state"
+[ ! -e "$0" ] || unmounted
 `,
     { mode: 0o755 },
   );
@@ -42,6 +45,7 @@ export function fakeFusermount(bin: string): string {
     fm,
     `#!/bin/sh
 mp="$2"
+rm -rf "$mp/.mindmount"
 echo unmounted > "$(dirname "$0")/$(printf %s "$mp" | sha1sum | cut -c1-40).state"
 `,
     { mode: 0o755 },
