@@ -1,7 +1,7 @@
 ---
 type: Spec
 title: "Workspaces: one Brownie app framing many servers, and the shell contract"
-description: "T-20. The Brownie app (the shell) at web.usebrownie.co holds several Brownie servers as workspaces, each its own web UI in a frame. This spec covers the server changes (allowed client origins, CORS, frame-ancestors, team name and icon, embedded mode, the cookie in the frame), the versioned shell contract v1 (HTTP, postMessage, push), the shell app, push per workspace, hosting and release, the threat model and the PR stack."
+description: "T-20. The Brownie app (the shell) at web.runbrownie.com holds several Brownie servers as workspaces, each its own web UI in a frame. This spec covers the server changes (allowed client origins, CORS, frame-ancestors, team name and icon, embedded mode, the cookie in the frame), the versioned shell contract v1 (HTTP, postMessage, push), the shell app, push per workspace, hosting and release, the threat model and the PR stack."
 tags: [spec, workspaces, shell, contract, pwa, push, security, T-20]
 ---
 
@@ -28,7 +28,7 @@ Or wants to run several Brownie servers (mindmount next to the Brownie team's ow
 ## 2. Goals, non-goals, anti-goals
 
 **Goals.**
-- One installable app (PWA) at `web.usebrownie.co` holding many servers, with the design's rail, switcher, states, notifications and Add a server.
+- One installable app (PWA) at `web.runbrownie.com` holding many servers, with the design's rail, switcher, states, notifications and Add a server.
 - Every server keeps its own UI at its own address, unchanged except for embedded mode, the team name and icon, and Open in the Brownie app.
 - A **versioned shell contract** (§5) that lets a newer shell work with an older server and the reverse within the support window. It is the only part of the product held compatible.
 - Push per workspace, delivered by each server straight to the shell's per-workspace service worker.
@@ -53,7 +53,7 @@ Or wants to run several Brownie servers (mindmount next to the Brownie team's ow
 
 ### 4.1 Allowed client origins (P, A1, 5/5; CPO ruling)
 
-- `BROWNIE_CLIENT_ORIGINS`, read once in `config.ts` into `config.clientOrigins: string[]`. Unset: `["https://web.usebrownie.co"]`. `none`: `[]`. Otherwise a comma list. Each entry must parse as an `https:` URL with no path, query or credentials, and is stored as `new URL(x).origin`. Anything else is a `ConfigError` at boot. Exception: outside production, `http://localhost:<port>` is accepted, for local shell development. The shell's dev build (`import.meta.env.DEV`, removed from production builds at compile time) likewise lets the add checks accept `http://localhost:<port>`, and Vite's dev server sends the §8.7 CSP with `http://localhost:*` added to `frame-src` and `connect-src`, and (for React Refresh) `'unsafe-inline'` scripts without Trusted Types. The CSP test asserts the production headers only. Browser tests of the frame (Playwright, like the check) run the shell's dev server against a local server (**TL**).
+- `BROWNIE_CLIENT_ORIGINS`, read once in `config.ts` into `config.clientOrigins: string[]`. Unset: `["https://web.runbrownie.com"]`. `none`: `[]`. Otherwise a comma list. Each entry must parse as an `https:` URL with no path, query or credentials, and is stored as `new URL(x).origin`. Anything else is a `ConfigError` at boot. Exception: outside production, `http://localhost:<port>` is accepted, for local shell development. The shell's dev build (`import.meta.env.DEV`, removed from production builds at compile time) likewise lets the add checks accept `http://localhost:<port>`, and Vite's dev server sends the §8.7 CSP with `http://localhost:*` added to `frame-src` and `connect-src`, and (for React Refresh) `'unsafe-inline'` scripts without Trusted Types. The CSP test asserts the production headers only. Browser tests of the frame (Playwright, like the check) run the shell's dev server against a local server (**TL**).
 - It is an **operator setting**, never a team setting: the Chief of Staff agent can change team settings, so a prompt-injected agent could otherwise widen a security boundary (**P**). Settings → Team shows an **Apps** group read-only: "Allow the Brownie app: On/Off", the other addresses, and "Set in this server's configuration." (**CPO** ruling). The UI reads it from `/api/shell` (`apps`, §5.2).
 - One owner, `auth/origins.ts`:
   - `ownOrigins(config)`: `publicOrigin`, plus `devWebOrigin` outside production (today's `trustedOrigins`).
@@ -237,7 +237,7 @@ After an invite sign-up, before onboarding, apps/web shows the step (never for t
 ### 8.1 Stack (P, A11)
 React + Vite, a static build, TypeScript, Zod from `@brownie/shared` (the contract module). TanStack Router like apps/web (**P**, 2/5). If it fights the `replaceState` mirroring, a hand router of about 30 lines with the reason stated in the PR. Design tokens and base styles are shared with apps/web, not copied: they move into a small shared stylesheet both apps import. The shell UI follows the approved design: rail, phone drawer and 48px header, Add a server and its checks (with the copy fix below), the trust bar, first run, states, the Notifications sheet, app menu, theme, remove and sign-out, reorder, ⌘1–9.
 
-**Copy fix (CPO ruling, confirmed by the CPO):** design §4.2 check 6 and §6 Not allowed say "in the server's Settings". Both read "An admin can allow web.usebrownie.co in the server's configuration."
+**Copy fix (CPO ruling, confirmed by the CPO):** design §4.2 check 6 and §6 Not allowed say "in the server's Settings". Both read "An admin can allow web.runbrownie.com in the server's configuration."
 
 ### 8.2 Storage
 IndexedDB, database `brownie-shell`, store `workspaces` keyed by host: `{ host, origin, name, iconUrl, order, muted, token | null, pushSubscriptionId | null, contract: { version, min }, lastPath, lastSeen }`. The service workers read the same store (same origin). App settings (device notifications on or off, strip dismissals) go in store `app`, and the workers' per-workspace unread counts (for the badge sum) in store `unread`. The one exception is the theme preference, in `localStorage["bwn-shell-theme"]`: painting the right theme before first render needs a synchronous read, done by an external `theme-boot.js` (the CSP forbids inline scripts). It is not a secret. Tokens never go in `localStorage`.

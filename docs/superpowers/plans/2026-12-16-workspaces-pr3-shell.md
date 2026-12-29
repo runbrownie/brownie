@@ -26,7 +26,7 @@
 5. The machine is shared with the live factory. Stop processes only by your own pid file or port, never pkill/killall by pattern. Scratch files only in your own /tmp/<name> directory, never in the worktree. Delete only there, with absolute paths, never after a cd in the same command.
 6. If a command is denied, stop and report the command and the reason to me. Don't make the same change by another route until I reply. Exception: "Classifier unavailable" means retry after a short wait.
 7. Never print secrets or environment values (never dump env). Pipe raw Docker exec streams through tr -d '\000'.
-8. On GitHub use plain names only: no factory mentions, every @handle in backticks. No secrets or deployment hostnames other than the public web.usebrownie.co.
+8. On GitHub use plain names only: no factory mentions, every @handle in backticks. No secrets or deployment hostnames other than the public web.runbrownie.com.
 9. Keep the repo binary-clean: no images or binaries committed. Screenshots go to /tmp, then onto the PR with `gh pr comment <n> --attach './x.png#alt'`.
 10. Product questions go to the CPO, design questions to the designer (via the CPO here), technical questions to you.
 11. No backward compatibility and no migrations concerns (pre-release), EXCEPT the shell contract, which is versioned and kept compatible.
@@ -48,7 +48,7 @@
 - **Workspace record** (spec §8.2), exactly: `{ host, origin, name, iconUrl, order, muted, token: string | null, pushSubscriptionId: string | null, contract: { version, min }, lastPath, lastSeen }`.
 - **The iframe attributes** are exactly spec §8.3. The sandbox is never removed. A break gets the narrowest added flag, or goes to the TL.
 - **Live frames:** `LIVE_FRAMES_DESKTOP = 5`, `LIVE_FRAMES_PHONE = 3` (a coarse pointer or a viewport under 768px), in `apps/shell/src/lib/limits.ts`, with a comment citing the frame check: about 45 MB per extra live frame (Chromium PSS, idle Inbox), 588 MB for five (`docs/spikes/2026-12-16-workspaces-frame.md`).
-- **Copy:** exactly design §11. Check 6 and the Not allowed state use "An admin can allow web.usebrownie.co in the server's configuration." (CPO ruling, spec §8.1). Strings live in `apps/shell/src/copy.ts`.
+- **Copy:** exactly design §11. Check 6 and the Not allowed state use "An admin can allow web.runbrownie.com in the server's configuration." (CPO ruling, spec §8.1). Strings live in `apps/shell/src/copy.ts`.
 - **No `localStorage` for workspace data:** IndexedDB only. One exception: the theme preference key `bwn-shell-theme`, which the pre-paint script must read synchronously. It isn't sensitive.
 - **Production CSP** (spec §8.7, plus A21): `style-src 'self' 'unsafe-inline'`. `script-src 'self'`, never with `unsafe-*`. No inline `<script>` in `index.html`.
 
@@ -128,8 +128,8 @@
 
 - [ ] **Step 1: Write the failing tests:**
   - "a path cannot leave the server's origin": `test.each(["//evil.example/x", "https://evil.example/", "/\\evil.example", "\t//evil.example"])` throws `FrameUrlError`. This is the security crossing test for T10.
-  - "builds the framed URL with embed and version": `frameUrl("https://a.example", "/inbox?tab=all#x", {shellOrigin:"https://web.usebrownie.co", v:1}).href === "https://a.example/inbox?tab=all&embed=https%3A%2F%2Fweb.usebrownie.co&v=1#x"`.
-  - "the mirrored path strips embed and v": `shellPath("a.example", "https://a.example/inbox?tab=all&embed=https%3A%2F%2Fweb.usebrownie.co&v=1#x") === "/w/a.example/inbox?tab=all#x"`.
+  - "builds the framed URL with embed and version": `frameUrl("https://a.example", "/inbox?tab=all#x", {shellOrigin:"https://web.runbrownie.com", v:1}).href === "https://a.example/inbox?tab=all&embed=https%3A%2F%2Fweb.runbrownie.com&v=1#x"`.
+  - "the mirrored path strips embed and v": `shellPath("a.example", "https://a.example/inbox?tab=all&embed=https%3A%2F%2Fweb.runbrownie.com&v=1#x") === "/w/a.example/inbox?tab=all#x"`.
   - "parses deep links": `parseShellPath("/w/a.example:8443/tasks/T-1")` → `{ host: "a.example:8443", path: "/tasks/T-1" }`, and `parseShellPath("/add")` → `null`.
 - [ ] **Step 2: Run.** FAIL.
 - [ ] **Step 3: Implement.**

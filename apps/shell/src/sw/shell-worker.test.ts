@@ -4,7 +4,7 @@ import { openStore, type Workspace } from "../lib/store.ts";
 import { shellWorkerEnv } from "./env.ts";
 import { fakeScope } from "./fake-scope.ts";
 
-const SHELL = "https://web.usebrownie.co";
+const SHELL = "https://web.runbrownie.com";
 const ASSETS = ["/assets/index-1.js", "/assets/index-1.css", "/theme-boot.js"];
 
 function workspace(host: string, patch: Partial<Workspace> = {}): Workspace {

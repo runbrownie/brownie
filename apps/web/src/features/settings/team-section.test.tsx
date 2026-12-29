@@ -81,7 +81,7 @@ const discovery = (o: { name?: string; iconUrl?: string | null; origins?: string
   },
   push: { key: "k" },
   allowed: true,
-  apps: { origins: o.origins ?? ["https://web.usebrownie.co"] },
+  apps: { origins: o.origins ?? ["https://web.runbrownie.com"] },
 });
 
 test("a renamed team is saved by the save bar", async () => {
@@ -170,7 +170,7 @@ test("the Reset button only shows for a custom icon", async () => {
 test("the Apps group is read only", async () => {
   mockApi({
     "GET /api/shell": () =>
-      json(discovery({ origins: ["https://web.usebrownie.co", "https://apps.example.org"] })),
+      json(discovery({ origins: ["https://web.runbrownie.com", "https://apps.example.org"] })),
   });
   renderSection(settings());
   expect(await screen.findByText("Allow the Brownie app: On")).toBeInTheDocument();

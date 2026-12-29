@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "vitest";
 import { makeTestApp, signUp } from "../test/helpers.ts";
 
-const APP = "https://web.usebrownie.co";
+const APP = "https://web.runbrownie.com";
 
 let t: Awaited<ReturnType<typeof makeTestApp>>;
 afterEach(async () => {
@@ -54,7 +54,11 @@ test("a preflight to a contract route with an id or a query is answered", async 
 
 test("an unknown origin's preflight gets no CORS grant", async () => {
   t = await makeTestApp();
-  for (const origin of ["https://evil.example", "null", "https://web.usebrownie.co.evil.example"]) {
+  for (const origin of [
+    "https://evil.example",
+    "null",
+    "https://web.runbrownie.com.evil.example",
+  ]) {
     const res = await preflight("/api/shell/unread", origin);
     expect(res.statusCode, origin).not.toBe(204);
     expect(res.headers["access-control-allow-origin"], origin).toBeUndefined();

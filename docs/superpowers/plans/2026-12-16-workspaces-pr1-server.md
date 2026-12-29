@@ -24,7 +24,7 @@ The boundary: PR1b only consumes HTTP routes and `@brownie/shared` exports that 
 5. The machine is shared with the live factory. Stop processes only by your own pid file or port, never pkill/killall by pattern. Scratch files only in your own /tmp/<name> directory, never in the worktree. Delete only there, with absolute paths, never after a cd in the same command.
 6. If a command is denied, stop and report the command and the reason to me. Don't make the same change by another route until I reply. Exception: "Classifier unavailable" means retry after a short wait.
 7. Never print secrets or environment values (never dump env). Pipe raw Docker exec streams through tr -d '\000'.
-8. On GitHub use plain names only: no factory mentions, every @handle in backticks. No secrets or deployment hostnames other than the public web.usebrownie.co.
+8. On GitHub use plain names only: no factory mentions, every @handle in backticks. No secrets or deployment hostnames other than the public web.runbrownie.com.
 9. Keep the repo binary-clean: no images or binaries committed. Screenshots go to /tmp, then onto the PR with `gh pr comment <n> --attach './x.png#alt'`.
 10. Product questions go to the CPO, design questions to the designer (via the CPO here), technical questions to you.
 11. No backward compatibility and no migrations concerns (pre-release), EXCEPT the shell contract, which is versioned and kept compatible.
@@ -50,7 +50,7 @@ export DB="postgres://postgres:postgres@127.0.0.1:<PGPORT>/postgres"
 
 ## Global Constraints
 
-- `BROWNIE_CLIENT_ORIGINS`: unset → `["https://web.usebrownie.co"]`; `none` → `[]`; else a comma list. Each entry must be `https:` with no path, query or credentials, stored as `new URL(x).origin`. Outside production `http://localhost:<port>` is also accepted. Any other value is a `ConfigError` at boot.
+- `BROWNIE_CLIENT_ORIGINS`: unset → `["https://web.runbrownie.com"]`; `none` → `[]`; else a comma list. Each entry must be `https:` with no path, query or credentials, stored as `new URL(x).origin`. Outside production `http://localhost:<port>` is also accepted. Any other value is a `ConfigError` at boot.
 - Contract version: `SHELL_CONTRACT_VERSION = 1`, discovery `contract: { version: 1, min: 1 }`.
 - postMessage envelope: `{ brownie: "shell", v: number, type: string, ...payload }`. Unknown types and fields are ignored.
 - Team name: trimmed, at most 40 characters, no control or bidi characters (`hasUnsafeText`). Empty or missing reads as `"Brownie"`, derived and never stored.
@@ -60,7 +60,7 @@ export DB="postgres://postgres:postgres@127.0.0.1:<PGPORT>/postgres"
 
 ## Review Focus
 
-1. **A `BROWNIE_CLIENT_ORIGINS` entry with a trailing slash or path** (`https://web.usebrownie.co/`): a person expects it to work like the bare origin, and a path to be refused. Task 1 tests both.
+1. **A `BROWNIE_CLIENT_ORIGINS` entry with a trailing slash or path** (`https://web.runbrownie.com/`): a person expects it to work like the bare origin, and a path to be refused. Task 1 tests both.
 2. **A framed UI whose `embed` origin isn't allowed, or which is framed by an allowed origin that never answers**: it must behave exactly like its own tab and post nothing more than `ready`. Task 12 tests both.
 3. **A message from the right origin but another window** (e.g. a popup the shell opened): dropped. Task 11 tests it.
 4. **An icon upload that is a renamed JPEG, a 257×256 PNG, or 300 KB**: refused with the one sentence, and the old icon is kept. Task 6 tests all three.
@@ -85,14 +85,14 @@ export DB="postgres://postgres:postgres@127.0.0.1:<PGPORT>/postgres"
   - `clientOrigins(config: Config): string[]`, i.e. `config.clientOrigins`
   - `trustedOrigins(config: Config): string[]`, own ∪ client, deduplicated
   - `isClientOrigin(config: Config, origin: string | undefined): boolean`
-  - `DEFAULT_CLIENT_ORIGIN = "https://web.usebrownie.co"`
+  - `DEFAULT_CLIENT_ORIGIN = "https://web.runbrownie.com"`
 
 - [ ] **Step 1: Write the failing tests.**
   - `config.test.ts` uses `test.each`, calling `loadConfig({...base, BROWNIE_CLIENT_ORIGINS: x})`:
-    - unset → `["https://web.usebrownie.co"]`
+    - unset → `["https://web.runbrownie.com"]`
     - `"none"` → `[]`
     - `"https://a.example, https://b.example:8443"` → both origins
-    - `"https://web.usebrownie.co/"` → `["https://web.usebrownie.co"]`
+    - `"https://web.runbrownie.com/"` → `["https://web.runbrownie.com"]`
   - `test.each` for refusals, each throws `ConfigError` whose `issues` mention `BROWNIE_CLIENT_ORIGINS`: `"http://a.example"`, `"https://a.example/path"`, `"https://u:p@a.example"`, `"not a url"`.
   - "outside production http://localhost:5174 is accepted"; "in production http://localhost:5174 is refused" (`NODE_ENV: "production"` with the other production requirements of the base env).
   - `origins.test.ts`:
@@ -104,7 +104,7 @@ export DB="postgres://postgres:postgres@127.0.0.1:<PGPORT>/postgres"
   - `checkUpgrade` (`ws/upgrade-auth.ts`) switches to `ownOrigins`.
   - better-auth's `trustedOrigins` param stays `trustedOrigins(config)`, which now includes client origins.
 - [ ] **Step 4: Run them and see them pass.** Then run `apps/server/src/ws/ws.test.ts` and `apps/server/src/auth/auth.test.ts`, which must still pass.
-- [ ] **Step 5: Add to `.env.example`** a commented `# BROWNIE_CLIENT_ORIGINS=https://web.usebrownie.co` line with a one-line explanation. Commit: `feat(server): allowed client origins (BROWNIE_CLIENT_ORIGINS)`.
+- [ ] **Step 5: Add to `.env.example`** a commented `# BROWNIE_CLIENT_ORIGINS=https://web.runbrownie.com` line with a one-line explanation. Commit: `feat(server): allowed client origins (BROWNIE_CLIENT_ORIGINS)`.
 
 ### Task 2: `shell-contract.ts` (every v1 shape)
 
@@ -167,7 +167,7 @@ export DB="postgres://postgres:postgres@127.0.0.1:<PGPORT>/postgres"
   - `corsHook(app: FastifyInstance): void`
 - Preflight: an `OPTIONS` request has no route. Match the **path** against the patterns (a small matcher in `cors.ts` turning `:id` into `[^/]+`) in an `onRequest` hook that answers 204 itself.
 
-- [ ] **Step 1: Write the failing tests** (client origin = `https://web.usebrownie.co`, the default):
+- [ ] **Step 1: Write the failing tests** (client origin = `https://web.runbrownie.com`, the default):
   - "an allowed app's preflight to a contract route is answered": `OPTIONS /api/shell/unread` with `origin` and `access-control-request-method: GET` → 204. `access-control-allow-origin` equals the origin, `access-control-allow-headers` includes `authorization`, there is no `access-control-allow-credentials`, and `vary` includes `Origin`.
   - "an unknown origin's preflight gets no CORS grant" (`https://evil.example`) → no `access-control-allow-origin` header.
   - "a non-contract route gives an allowed app no CORS grant": `OPTIONS /api/agents` from the allowed origin → no `access-control-allow-origin`.
@@ -195,12 +195,12 @@ export DB="postgres://postgres:postgres@127.0.0.1:<PGPORT>/postgres"
 
 - [ ] **Step 1: Write the failing tests.**
   - `static.test.ts`:
-    - "index.html may be framed only by the server and allowed apps": `GET /` → `content-security-policy` equals `frame-ancestors 'self' https://web.usebrownie.co`.
+    - "index.html may be framed only by the server and allowed apps": `GET /` → `content-security-policy` equals `frame-ancestors 'self' https://web.runbrownie.com`.
     - "with client origins off, only the server may frame it" → `frame-ancestors 'self'`.
     - "the SPA fallback carries the same policy": `GET /inbox`.
     - Use the file's existing webRoot fixture.
   - `shell.test.ts`:
-    - "discovery is public and answers any origin": `GET /api/shell` with `origin: https://evil.example`, no auth → 200; `access-control-allow-origin: *`; `vary` includes `Origin`; `cache-control: no-store`; the body parses with `shellDiscoverySchema`; `allowed: false`; `contract` `{version:1,min:1}`; `server.version === BROWNIE_VERSION`; `origin === t.config.publicOrigin`; `push.key` equals `GET /api/push/key`'s (signed in); `apps.origins` equals `["https://web.usebrownie.co"]`.
+    - "discovery is public and answers any origin": `GET /api/shell` with `origin: https://evil.example`, no auth → 200; `access-control-allow-origin: *`; `vary` includes `Origin`; `cache-control: no-store`; the body parses with `shellDiscoverySchema`; `allowed: false`; `contract` `{version:1,min:1}`; `server.version === BROWNIE_VERSION`; `origin === t.config.publicOrigin`; `push.key` equals `GET /api/push/key`'s (signed in); `apps.origins` equals `["https://web.runbrownie.com"]`.
     - "discovery says allowed for an allowed app" (the default origin) → `allowed: true`.
     - "discovery without an Origin says not allowed".
     - "unread needs a session": without auth → 401.
@@ -357,7 +357,7 @@ Create it from the PR1a tip: `git worktree add <repo>/.worktrees/<you>-embedded 
   - `renderIcon(img: CanvasImageSource, crop: {x,y,size}): Promise<Blob>` → 256×256 PNG
   - `renderMaskable(img, crop): Promise<Blob>` → 512×512 PNG: a Fudge fill (read the token value from the stylesheet the app already has, `--brand-fudge` or the DESIGN.md token, never a new literal) with the crop scaled to 80% (410px), centred
   - `readImageFile(file: File): Promise<HTMLImageElement>`, refusing over 2 MB or a type other than `image/png`, `image/jpeg`, `image/webp`, with "Use a PNG, JPG or WebP under 2 MB.", and under 256×256 with "Use an image at least 256 × 256."
-- Create: `apps/web/src/features/settings/apps-group.tsx`: read-only, from `useTeamIdentity`'s discovery (`apps.origins`). It shows "Allow the Brownie app: On/Off" (On when `apps.origins` includes `https://web.usebrownie.co`), the other addresses as a list, and the note "Set in this server's configuration."
+- Create: `apps/web/src/features/settings/apps-group.tsx`: read-only, from `useTeamIdentity`'s discovery (`apps.origins`). It shows "Allow the Brownie app: On/Off" (On when `apps.origins` includes `https://web.runbrownie.com`), the other addresses as a list, and the note "Set in this server's configuration."
 - Modify: `apps/web/src/features/settings/team-section.tsx`: the Workspace group first, then the existing fields, then Apps. On Save, an icon change is sent first (`PUT`/`DELETE /api/team/icon`), then the PATCH with `name`.
 - Modify: `apps/web/src/features/settings/api.ts`: `putTeamIcon(icon: Blob, maskable: Blob)` (base64 body) and `deleteTeamIcon()`
 - Test: `apps/web/src/features/settings/team-section.test.tsx`, `apps/web/src/features/settings/icon-render.test.ts`
@@ -366,7 +366,7 @@ Copy (design §9.1, §11):
 - "Workspace", "Name", "Shown in the Brownie app, in notifications and in this server's tab title. Leave empty for "Brownie"."
 - the counter "24 / 40", shown from 32 characters and an error past 40, without blocking typing
 - "Icon", "Upload image", "Reset to default" (only when custom), "Square, at least 256 × 256. PNG, JPG or WebP.", "Brownie mark (default)"
-- "Apps", "Allow the Brownie app", "Lets web.usebrownie.co hold this server as a workspace.", "Other app addresses", "Set in this server's configuration."
+- "Apps", "Allow the Brownie app", "Lets web.runbrownie.com hold this server as a workspace.", "Other app addresses", "Set in this server's configuration."
 
 - [ ] **Step 1: Write the failing tests.**
   - "a renamed team is saved by the save bar": type `mindmount` → the save bar appears → Save → the PATCH body has `name: "mindmount"`.
@@ -410,7 +410,7 @@ Copy (design §9.1, §11):
   - "not framed → not embedded, nothing posted".
   - "an embed origin the server doesn't allow → nothing posted, not embedded" (spec T3's crossing test, framed).
   - `postTokenToOpener(token, embed)` (spec §7.3, review finding A): posts `signed-in {token}` to `window.opener` with `targetOrigin = embed` **only** when `embed` passes the same allowed-origin check as the frame (one function, shared with the embed check). No popup provider uses it yet; any future one must. Tests: "a popup whose embed isn't an allowed origin posts nothing" (spec T3's crossing test, popup) and "a popup with an allowed embed posts signed-in to exactly that origin" (a fake `window.opener` records `postMessage` calls and their `targetOrigin`).
-  - "an allowed embed origin posts ready to exactly that origin": `targetOrigin === "https://web.usebrownie.co"`, and `data` is `{brownie:"shell",v:1,type:"ready",contract}`.
+  - "an allowed embed origin posts ready to exactly that origin": `targetOrigin === "https://web.runbrownie.com"`, and `data` is `{brownie:"shell",v:1,type:"ready",contract}`.
   - "storage that throws doesn't break embedded mode": a fake `sessionStorage`/`localStorage` whose methods throw (the legacy third-party-cookie block, measured) → still embedded via the URL's `embed`, and the token is kept in memory.
   - "ancestorOrigins that disagree with embed → not embedded".
   - "a version outside the server's range → not embedded".

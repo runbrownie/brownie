@@ -40,7 +40,7 @@ const openIn = (host: string) => `Open ${host}`;
 
 export const OPEN_OWN_TAB = "Open in its own tab";
 export const NOT_ALLOWED_HINT =
-  "An admin can allow web.usebrownie.co in the server's configuration.";
+  "An admin can allow web.runbrownie.com in the server's configuration.";
 const TOO_OLD_TITLE = "Update this server to use it in the app";
 
 /** The trust bar over a frame (design §4.3, §11). */

@@ -2,7 +2,7 @@ import { SHELL_CONTRACT_VERSION } from "@brownie/shared";
 import { describe, expect, test } from "vitest";
 import { FrameUrlError, frameUrl, parseShellPath, shellPath } from "./frame-url.ts";
 
-const embed = { shellOrigin: "https://web.usebrownie.co", v: 1 };
+const embed = { shellOrigin: "https://web.runbrownie.com", v: 1 };
 
 describe("frameUrl", () => {
   // T10: no path, route, deep link or notification URL may leave the server's origin.
@@ -36,10 +36,10 @@ describe("frameUrl", () => {
   test("builds the framed URL with embed and version", () => {
     expect(
       frameUrl("https://a.example", "/inbox?tab=all#x", {
-        shellOrigin: "https://web.usebrownie.co",
+        shellOrigin: "https://web.runbrownie.com",
         v: 1,
       }).href,
-    ).toBe("https://a.example/inbox?tab=all&embed=https%3A%2F%2Fweb.usebrownie.co&v=1#x");
+    ).toBe("https://a.example/inbox?tab=all&embed=https%3A%2F%2Fweb.runbrownie.com&v=1#x");
   });
 
   test("a path's own embed and v are overwritten, never kept", () => {
@@ -48,7 +48,7 @@ describe("frameUrl", () => {
       "/x?embed=https%3A%2F%2Fevil.example&v=9&embed=y&v=0",
       embed,
     );
-    expect(url.searchParams.getAll("embed")).toEqual(["https://web.usebrownie.co"]);
+    expect(url.searchParams.getAll("embed")).toEqual(["https://web.runbrownie.com"]);
     expect(url.searchParams.getAll("v")).toEqual(["1"]);
   });
 
@@ -60,7 +60,7 @@ describe("frameUrl", () => {
 
   test("ports and the dev http origin stay on their origin", () => {
     expect(frameUrl("https://a.example:8443", "/", embed).href).toBe(
-      "https://a.example:8443/?embed=https%3A%2F%2Fweb.usebrownie.co&v=1",
+      "https://a.example:8443/?embed=https%3A%2F%2Fweb.runbrownie.com&v=1",
     );
     expect(frameUrl("http://localhost:3226", "/inbox", embed).origin).toBe("http://localhost:3226");
     expect(() => frameUrl("https://a.example:8443", "//a.example/", embed)).toThrow(FrameUrlError);
@@ -78,11 +78,11 @@ describe("frameUrl", () => {
   });
 
   test.each([
-    { shellOrigin: "https://web.usebrownie.co/", v: 1 },
+    { shellOrigin: "https://web.runbrownie.com/", v: 1 },
     { shellOrigin: "null", v: 1 },
-    { shellOrigin: "https://web.usebrownie.co", v: 0 },
-    { shellOrigin: "https://web.usebrownie.co", v: 1.5 },
-    { shellOrigin: "https://web.usebrownie.co", v: SHELL_CONTRACT_VERSION + 1 },
+    { shellOrigin: "https://web.runbrownie.com", v: 0 },
+    { shellOrigin: "https://web.runbrownie.com", v: 1.5 },
+    { shellOrigin: "https://web.runbrownie.com", v: SHELL_CONTRACT_VERSION + 1 },
   ])("the embed origin and version must be valid: %j", (bad) => {
     expect(() => frameUrl("https://a.example", "/", bad)).toThrow(FrameUrlError);
   });
@@ -93,7 +93,7 @@ describe("shellPath", () => {
     expect(
       shellPath(
         "a.example",
-        "https://a.example/inbox?tab=all&embed=https%3A%2F%2Fweb.usebrownie.co&v=1#x",
+        "https://a.example/inbox?tab=all&embed=https%3A%2F%2Fweb.runbrownie.com&v=1#x",
       ),
     ).toBe("/w/a.example/inbox?tab=all#x");
   });

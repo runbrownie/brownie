@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** When the shell changes on main, CI builds `apps/shell` and deploys it to the Cloudflare Pages project serving web.usebrownie.co, with the headers from `_headers`.
+**Goal:** When the shell changes on main, CI builds `apps/shell` and deploys it to the Cloudflare Pages project serving web.runbrownie.com, with the headers from `_headers`.
 
 **Architecture:**
 - One new workflow, `.github/workflows/shell-deploy.yml`, triggered on `push` to `main` with `paths: [apps/shell/**, packages/shared/src/shell-contract.ts, packages/shared/src/push-worker/**, packages/shared/build/sw-plugin.ts, apps/web/src/tokens.css, apps/web/src/components/ui/**]` (everything the shell build includes), plus `workflow_dispatch`.
@@ -23,7 +23,7 @@
 5. The machine is shared with the live factory. Stop processes only by your own pid file or port, never pkill/killall by pattern. Scratch files only in your own /tmp/<name> directory, never in the worktree. Delete only there, with absolute paths, never after a cd in the same command.
 6. If a command is denied, stop and report the command and the reason to me. Don't make the same change by another route until I reply. Exception: "Classifier unavailable" means retry after a short wait.
 7. Never print secrets or environment values (never dump env). Pipe raw Docker exec streams through tr -d '\000'.
-8. On GitHub use plain names only: no factory mentions, every @handle in backticks. No secrets or deployment hostnames other than the public web.usebrownie.co.
+8. On GitHub use plain names only: no factory mentions, every @handle in backticks. No secrets or deployment hostnames other than the public web.runbrownie.com.
 9. Keep the repo binary-clean: no images or binaries committed. Screenshots go to /tmp, then onto the PR with `gh pr comment <n> --attach './x.png#alt'`.
 10. Product questions go to the CPO, design questions to the designer (via the CPO here), technical questions to you.
 11. No backward compatibility and no migrations concerns (pre-release), EXCEPT the shell contract, which is versioned and kept compatible.
@@ -35,7 +35,7 @@
 ## Global Constraints
 
 - **Nothing is deployed by the dev.** No `wrangler` command is ever run locally or with a real token. The first deploy happens in CI after Or merges and adds the secret.
-- **The only hostname** named anywhere is web.usebrownie.co. The Pages project name is a variable, not hard-coded.
+- **The only hostname** named anywhere is web.runbrownie.com. The Pages project name is a variable, not hard-coded.
 - **The cache lesson (T-19):** `_headers` already sends `no-store` for `index.html`, `sw.js`, the manifest and `theme-boot.js`, and `immutable` only for `/assets/*`. The deploy must not add a CDN rule that overrides them (Pages honours `_headers`).
 - **SPA fallback:** Pages serves `index.html` for unknown paths only when there's no `404.html`. The build must not emit a `404.html`.
 - **Concurrency:** `group: shell-deploy`, `cancel-in-progress: false` (deploys queue, never overlap).
@@ -45,7 +45,7 @@
 
 1. **A deploy with the secret missing** must end green with a notice ("Cloudflare Pages isn't set up yet: an admin adds CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID and PAGES_PROJECT"), so main never goes red before Or acts.
 2. **A change in apps/web's UI components** changes the shell's build too (the alias). That path must be in the trigger, or the hosted app drifts from main.
-3. **A deep link** `https://web.usebrownie.co/w/a.example/inbox` must load the app (SPA fallback), not a 404. Or verifies this after the first deploy; the PR lists it in the steps for Or.
+3. **A deep link** `https://web.runbrownie.com/w/a.example/inbox` must load the app (SPA fallback), not a 404. Or verifies this after the first deploy; the PR lists it in the steps for Or.
 4. **A failed deploy** leaves the previous deployment live (Pages is atomic). The job's failure is visible on main.
 5. **The token must never appear in logs:** it's passed only as `CLOUDFLARE_API_TOKEN` env to `wrangler`, never echoed.
 
@@ -70,10 +70,10 @@ Content:
 - [ ] **Step 3: Lint the workflow** with `actionlint` if available, otherwise rely on GitHub's parse after push (the workflow appears in `gh workflow list` without an error).
 - [ ] **Step 4: Commit** `ci: deploy the Brownie app to Cloudflare Pages`.
 - [ ] **Step 5: The PR body** carries a short "For Or" section, in plain words:
-  - Create a Cloudflare Pages project (direct upload) and point web.usebrownie.co at it.
+  - Create a Cloudflare Pages project (direct upload) and point web.runbrownie.com at it.
   - Add the repository secret `CLOUDFLARE_API_TOKEN` (Pages edit permission only).
   - Add the variables `CLOUDFLARE_ACCOUNT_ID` and `PAGES_PROJECT`.
-  - After merging, run the workflow once (Actions → Deploy the Brownie app → Run). Then open web.usebrownie.co/w/example.com/ and check that the app loads (it shows the add flow's states, not a 404).
+  - After merging, run the workflow once (Actions → Deploy the Brownie app → Run). Then open web.runbrownie.com/w/example.com/ and check that the app loads (it shows the add flow's states, not a 404).
 
 ## Deferred from PR6
 

@@ -384,7 +384,7 @@ Or decided these on 2026-12-13, all at certainty 5, after PRs 1–4 were up. The
    - the env renames;
    - the image paths;
    - the compose project and volume;
-   - Pages: `usebrownie.co`, with Enforce HTTPS.
+   - Pages: `runbrownie.com`, with Enforce HTTPS.
 
    Done-means 6 no longer applies.
 6. **Q78: The envelope tag stays `<brownie-message`.** No change.

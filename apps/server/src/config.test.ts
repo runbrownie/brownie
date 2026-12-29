@@ -239,10 +239,10 @@ describe("BROWNIE_CLIENT_ORIGINS", () => {
   }
 
   test.each([
-    [undefined, ["https://web.usebrownie.co"]],
+    [undefined, ["https://web.runbrownie.com"]],
     ["none", []],
     ["https://a.example, https://b.example:8443", ["https://a.example", "https://b.example:8443"]],
-    ["https://web.usebrownie.co/", ["https://web.usebrownie.co"]],
+    ["https://web.runbrownie.com/", ["https://web.runbrownie.com"]],
     ["https://App.Example.com", ["https://app.example.com"]],
     ["https://b.example:443", ["https://b.example"]],
     ["https://a.example,, https://b.example,", ["https://a.example", "https://b.example"]],

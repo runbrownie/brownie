@@ -82,12 +82,12 @@ function fakeContainer(opts: { activate?: "at-once" | "later" } = {}) {
 
 describe("a registration's scope", () => {
   test.each([
-    ["https://web.usebrownie.co/w/a.example/", "a.example"],
+    ["https://web.runbrownie.com/w/a.example/", "a.example"],
     ["http://localhost:5174/w/localhost:3259/", "localhost:3259"],
-    ["https://web.usebrownie.co/", null],
-    ["https://web.usebrownie.co/w/", null],
-    ["https://web.usebrownie.co/w/a.example/x/", null],
-    ["https://web.usebrownie.co/w/a%2Fb/", null],
+    ["https://web.runbrownie.com/", null],
+    ["https://web.runbrownie.com/w/", null],
+    ["https://web.runbrownie.com/w/a.example/x/", null],
+    ["https://web.runbrownie.com/w/a%2Fb/", null],
     ["not a url", null],
   ])("a workspace worker reads its host from its scope: %s → %s", (scope, host) => {
     expect(scopeHost(scope)).toBe(host);

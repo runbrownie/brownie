@@ -2,7 +2,7 @@ import type { ShellDiscovery } from "@brownie/shared";
 import { act } from "@testing-library/react";
 
 /** The shell origin the fake frame is embedded by. */
-export const SHELL = "https://web.usebrownie.co";
+export const SHELL = "https://web.runbrownie.com";
 
 export const discovery: ShellDiscovery = {
   contract: { version: 1, min: 1 },

@@ -17,7 +17,7 @@ export function fakeClient(url: string): FakeClient {
 export function fakeScope(
   opts: { origin?: string; network?: () => Promise<Response>; windows?: FakeClient[] } = {},
 ) {
-  const origin = opts.origin ?? "https://web.usebrownie.co";
+  const origin = opts.origin ?? "https://web.runbrownie.com";
   const listeners = new Map<string, Listener>();
   const caches = new Map<string, Map<string, Response>>();
   const network = opts.network ?? (() => Promise.reject(new TypeError("Failed to fetch")));
