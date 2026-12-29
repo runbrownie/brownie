@@ -12,7 +12,9 @@ import {
   needsRepair,
   type OpenFile,
 } from "@brownie/shared";
+import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { insertAgent } from "../agents/testing/rows.ts";
 import {
   DRIVE_NAME_REFUSED,
   DRIVE_TOO_LARGE,
@@ -22,6 +24,7 @@ import {
 import { EVERYONE, guardOf, projectFolder } from "../drive/layout.ts";
 import { createFakeDrive, linkThrough } from "../drive/testing/fake-drive.ts";
 import { makeTestApp } from "../test/helpers.ts";
+import { testRef } from "../test/principals.ts";
 import { UPLOAD_IDLE_MS } from "../uploads/body-stream.ts";
 
 type App = Awaited<ReturnType<typeof makeTestApp>>;
@@ -1458,5 +1461,75 @@ describe("the last changes", () => {
     expect(own.drive.waiting("lastChange")).toBe(4);
     release();
     expect(Object.keys((await asked).json().changes)).toHaveLength(5);
+  });
+});
+
+describe("files in a shared folder always have that folder's access", () => {
+  const post = (id: string, tail: string, body: object) =>
+    call("POST", id, tail, { type: "application/json", body: JSON.stringify(body) });
+
+  /** A project with a deleted `sub/f.md`. `restore` brings it back the given way. */
+  async function deletedThenRemade() {
+    const id = await makeProject(t, cookie, `R${randomUUID().slice(0, 8)}`);
+    const [project] = await t.db.select().from(schema.projects).where(eq(schema.projects.id, id));
+    const path = projectFolder(project?.folder as string);
+    await call("POST", id, "/folders", {
+      type: "application/json",
+      body: JSON.stringify({ path: "sub" }),
+    });
+    await t.drive.write(`${path}/sub/f.md`, Buffer.from("f"));
+    await wait(10);
+    const file = (await call("DELETE", id, "/files/sub/f.md")).json<DeletedFile>().undo;
+    if (!file) throw new Error("a file's delete has an undo");
+    const listed = (await call("GET", id, "/deleted")).json<DeletedFiles>().entries;
+    await t.drive.removeFolder(path);
+    const agent = randomUUID();
+    await insertAgent(t.sql, { id: agent, handle: `r-${agent.slice(0, 8)}` });
+    expect((await call("PUT", id, `/agents/${testRef(agent)}`)).statusCode).toBe(200);
+    await t.app.acl.attempt([{ kind: "project", projectId: id }]);
+    const restore = {
+      "undoing a delete": () => post(id, "/undo", { path: "sub/f.md", at: file.at }),
+      "restoring a deleted file": () =>
+        post(id, "/deleted/restore", { path: "sub/f.md", kind: "file", id: listed[0]?.id }),
+    };
+    return { path, file: `${path}/sub/f.md`, restore };
+  }
+
+  test.each(["undoing a delete", "restoring a deleted file"] as const)("after %s", async (way) => {
+    const { path, file, restore } = await deletedThenRemade();
+    expect((await restore[way]()).statusCode).toBeLessThan(300);
+    expect((await t.drive.read(file))?.body.toString()).toBe("f");
+    expect(t.drive.acl(file)).toBeUndefined();
+    expect(t.drive.acl(path)).toHaveLength(1);
+    expect(t.drive.acl(guardOf(path))).toEqual([]);
+  });
+
+  test("after a restore that the drive carries out later than it answers", async () => {
+    const { file, restore } = await deletedThenRemade();
+    const real = t.drive.restore;
+    const spy = vi.spyOn(t.drive, "restore").mockImplementationOnce(async (...args) => {
+      setTimeout(() => void real(...args), 100);
+      throw new DriveError(504, "timeout", "x");
+    });
+    try {
+      expect((await restore["undoing a delete"]()).statusCode).toBe(503);
+    } finally {
+      spy.mockRestore();
+    }
+    await expect.poll(() => t.drive.stat(file)).toBeDefined();
+    await expect.poll(() => t.drive.acl(file), { timeout: 5000 }).toBeUndefined();
+  });
+
+  test("after a restore whose list couldn't be removed at once: it answers as done", async () => {
+    const { file, restore } = await deletedThenRemade();
+    const spy = vi
+      .spyOn(t.drive, "removeAcl")
+      .mockRejectedValueOnce(new DriveError(500, "internal", "no"));
+    try {
+      expect((await restore["restoring a deleted file"]()).statusCode).toBe(200);
+      await expect.poll(() => t.drive.acl(file), { timeout: 5000 }).toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

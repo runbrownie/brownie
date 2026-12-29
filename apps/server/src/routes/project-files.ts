@@ -29,6 +29,7 @@ import { FolderHistory, type SharedRoot } from "../files/folder-history.ts";
 import { asciiFileName, servedFileHeaders } from "../http/served-file.ts";
 import { lastChanges } from "../projects/last-changes.ts";
 import { projectArchived } from "../projects/project-errors.ts";
+import { mayStillLand } from "../projects/project-writes.ts";
 import { bodyStream, UploadIdleError } from "../uploads/body-stream.ts";
 import { FILE_MIME } from "../uploads/sniff.ts";
 import { MAX_UPLOAD_BYTES } from "../uploads/store.ts";
@@ -79,7 +80,7 @@ export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> 
     const rows = await app.db.select({ id, ref }).from(schema.principals).where(inArray(id, ids));
     return new Map(rows.map((r) => [r.id, r.ref]));
   };
-  type Folder = { files: DriveFiles; history: FolderHistory };
+  type Folder = { path: string; files: DriveFiles; history: FolderHistory };
   /** The folder at the request's id, changed as the signed-in person. */
   const folderOf = async (
     req: FastifyRequest<{ Params: { id: string } }>,
@@ -88,6 +89,7 @@ export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> 
     const spec = await root(req.params.id, to);
     const writer = drive.as(signedInUser(req).id);
     return {
+      path: spec.path,
       files: new DriveFiles(drive, spec, writer, looker),
       history: new FolderHistory({ drive, root: spec, writer, looker, refs, log: req.log }),
     };
@@ -104,6 +106,26 @@ export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> 
     const { id } = req.params;
     return id === EVERYONE_ID ? run() : app.projectWrites.during(id, run);
   };
+
+  /**
+   * A change that brings deleted files back. What it brought back gets the folder's access right after it, also when it
+   * failed (`AclSync.clearRestored`). Inside `changing`, so that a project's delete waits for that too.
+   */
+  const restoring = <T>(
+    req: FastifyRequest<{ Params: { id: string } }>,
+    restore: (folder: Folder) => Promise<T>,
+  ): Promise<T> =>
+    changing(req, async (folder) => {
+      let unclear = false;
+      try {
+        return await restore(folder);
+      } catch (err) {
+        unclear = mayStillLand(err);
+        throw err;
+      } finally {
+        await app.acl.clearRestored(folder.path, { mayLand: unclear });
+      }
+    });
 
   const sendRaw = (reply: FastifyReply, file: RawFile, download?: string) => {
     const image = download === "1" ? undefined : file.image;
@@ -250,7 +272,7 @@ export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> 
     { schema: { params: idParams, body: undoDeleteSchema } },
     async (req, reply) => {
       const segments = parseDrivePath(req.body.path);
-      await changing(req, ({ files }) => files.undoRemove(segments, new Date(req.body.at)));
+      await restoring(req, ({ files }) => files.undoRemove(segments, new Date(req.body.at)));
       return reply.code(204).send();
     },
   );
@@ -308,7 +330,7 @@ export const projectFilesRoutes: FastifyPluginAsyncZod<{ looker: DriveClient }> 
     async (req) => {
       const segments = parseDrivePath(req.body.path);
       return restoredSchema.parse(
-        await changing(req, ({ history }) => history.restoreDeleted(segments, req.body)),
+        await restoring(req, ({ history }) => history.restoreDeleted(segments, req.body)),
       );
     },
   );

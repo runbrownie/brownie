@@ -85,7 +85,7 @@ Today a failed write after an org change is logged and left until the next boot 
 
 `syncTeam` becomes `syncShared`: Everyone and every project. It runs wherever `syncTeam` runs today: create, spawn, terminate, archive, unarchive, move and boot. A project change writes only its own list.
 
-**The folder stays where it is.** Each project's folder and Everyone hold a closed folder, `.brownie`, that only Brownie can open. With it, the drive refuses to let an agent move, rename or delete the folder as a whole. Brownie makes it before the first agent gets access. Agents don't see it, and the app doesn't show it. Brownie never gives a file inside a shared folder a list of its own.
+**The folder stays where it is.** Each project's folder and Everyone hold a closed folder, `.brownie`, that only Brownie can open. With it, the drive refuses to let an agent move, rename or delete the folder as a whole. Brownie makes it before the first agent gets access. Agents don't see it, and the app doesn't show it. Brownie never gives a file inside a shared folder a list of its own. Files in a shared folder always have that folder's access: Brownie removes a list that a file there has, after a restore and whenever its job for the folder runs, at boot among others.
 
 mindmount doesn't document this, so tests on the real drive in CI hold it: every route that changes something, the closed folder itself, the folder emptied first, and 200 rewrites of the lists while an agent keeps trying. Every list with agents on it is written right after the closed folder's empty one; if that one fails, so does the list.
 

@@ -3513,3 +3513,142 @@ test("a read's drive gives a client for given folders", async () => {
     code: "outside_folder",
   });
 });
+
+describe("files in a shared folder", () => {
+  /** As a restore does it, not through this writer: `filled` is for the lists that the writer writes. */
+  async function giveOwnList(drive: Fake, file: string) {
+    await drive.setAcl(file, [rw("someone")]);
+    filled.splice(filled.lastIndexOf(file), 1);
+  }
+
+  /** A project with a file that has a list of its own, as a restore can leave it. */
+  async function withOwnList(drive: Fake, acl: AclSync) {
+    const p = await project(await agent());
+    await acl.attempt([job(p)]);
+    const file = `${p.path}/sub/f.md`;
+    await drive.write(file, Buffer.from("f"));
+    await giveOwnList(drive, file);
+    return { p, file };
+  }
+
+  test.each([
+    ["a project", false],
+    ["an archived project", true],
+  ])("of %s lose a list of their own at boot, and the folders keep theirs", async (_, archived) => {
+    const { drive, acl, restart } = setup();
+    const { p, file } = await withOwnList(drive, acl);
+    if (archived) await t.sql`update projects set archived_at = now() where id = ${p.id}`;
+    await restart().syncAll();
+    expect(drive.acl(file)).toBeUndefined();
+    expect(drive.acl(p.path)).toHaveLength(archived ? 0 : 1);
+    expect(drive.acl(guardOf(p.path))).toEqual([]);
+    expect(await text(drive, file)).toBe("f");
+  });
+
+  test("lose it with the folder's next list", async () => {
+    const { drive, acl } = setup();
+    const p = await project(await agent());
+    await acl.attempt([job(p)]);
+    const file = `${p.path}/f.md`;
+    await drive.write(file, Buffer.from("f"));
+    await giveOwnList(drive, file);
+    await acl.attempt([job(p)]);
+    expect(drive.acl(file)).toBeUndefined();
+  });
+
+  /** The drive refuses to remove `file`'s list until the answer is called. */
+  function keepsItsList(drive: Fake, file: string) {
+    const real = drive.removeAcl;
+    let refuse = true;
+    drive.removeAcl = async (path) => {
+      if (refuse && path === file) throw refused();
+      return real(path);
+    };
+    return () => {
+      refuse = false;
+    };
+  }
+
+  test("that lost it are not tried again by every later run", async () => {
+    const { drive, acl } = setup();
+    const { p } = await withOwnList(drive, acl);
+    await acl.attempt([job(p)]);
+    // The removal has a row of its own, so one more run looks at the file.
+    await acl.attempt([job(p)]);
+    const removeAcl = vi.spyOn(drive, "removeAcl");
+    await acl.attempt([job(p)]);
+    expect(removeAcl).not.toHaveBeenCalled();
+  });
+
+  test("lose it when the log shows their row after a later one was read", async () => {
+    const { drive, acl } = setup();
+    const { p, file } = await withOwnList(drive, acl);
+    await drive.setAcl(guardOf(p.path), []);
+    const id = (await drive.stat(file))?.id;
+    const real = drive.changes;
+    drive.changes = async (path, o) => {
+      const page = await real(path, o);
+      return { ...page, changes: page.changes.filter((c) => c.fileId !== id) };
+    };
+    await acl.attempt([job(p)]);
+    expect(drive.acl(file)).toBeDefined();
+    drive.changes = real;
+    await acl.attempt([job(p)]);
+    expect(drive.acl(file)).toBeUndefined();
+  });
+
+  test("that can't lose it leaves the project settled", async () => {
+    const { drive, acl, pass, restart } = setup();
+    const { p, file } = await withOwnList(drive, acl);
+    keepsItsList(drive, file);
+    const next = restart();
+    await next.syncAll();
+    await pass(MINUTE);
+    let settled = false;
+    void next.whenSettled(p.id).then(() => {
+      settled = true;
+    });
+    await vi.waitFor(async () => {
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      await next.attempt([]);
+      expect(settled).toBe(true);
+    });
+  });
+
+  test("are still found after a failed try and many later changes of lists", async () => {
+    const { drive, acl } = setup();
+    const { p, file } = await withOwnList(drive, acl);
+    const allow = keepsItsList(drive, file);
+    for (let i = 0; i < 1100; i++) await drive.setAcl(guardOf(p.path), []);
+    await acl.attempt([job(p)]);
+    allow();
+    await acl.attempt([job(p)]);
+    expect(drive.acl(file)).toBeUndefined();
+  });
+
+  test("lose it also once they are in another shared folder", async () => {
+    const { drive, acl } = setup();
+    const [from, to] = [await project(await agent()), await project(await agent())];
+    await acl.attempt([job(from), job(to)]);
+    await drive.write(`${from.path}/f.md`, Buffer.from("f"));
+    await giveOwnList(drive, `${from.path}/f.md`);
+    await drive.move(`${from.path}/f.md`, `${to.path}/f.md`);
+    await acl.attempt([job(from)]);
+    expect(drive.acl(`${to.path}/f.md`)).toBeUndefined();
+  });
+
+  test("that can't lose it don't stop boot or the folder's list, and are tried again", async () => {
+    const { drive, acl, restart } = setup();
+    const { p, file } = await withOwnList(drive, acl);
+    const allow = keepsItsList(drive, file);
+    const next = restart();
+    await next.syncAll();
+    expect(drive.acl(p.path)).toHaveLength(1);
+    expect(next.blocked(p.id)).toBe(false);
+    expect(drive.acl(file)).toBeDefined();
+    allow();
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    await next.attempt([]);
+    expect(drive.acl(file)).toBeUndefined();
+  });
+});

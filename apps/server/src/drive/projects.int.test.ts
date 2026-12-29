@@ -1229,6 +1229,81 @@ describe.skipIf(!enabled)("an archived and a deleted project, against mindmount"
     }
   }, 60_000);
 
+  const member = async (p: Made, id: string, method: "PUT" | "DELETE") => {
+    const url = `/api/projects/${p.id}/agents/${testRef(id)}`;
+    const res = await app.app.inject({ method, url, headers: headers() });
+    expect(res.statusCode, res.body).toBe(200);
+  };
+  const reads = async (id: string, path: string) =>
+    (await as(id)
+      .read(path)
+      .catch(() => undefined)) !== undefined;
+
+  /** `sub/f.md` of a project, deleted and brought back the given way. `emptied`: the folder's list is emptied before. */
+  async function broughtBack(way: string, o: { emptied?: boolean } = {}) {
+    const [first, second] = [await agent(), await agent()];
+    const p = await project(name(), first);
+    const path = `${p.path}/sub/f.md`;
+    await drive.write(path, Buffer.from("f"));
+    if (o.emptied) await drive.setAcl(p.path, []);
+    const res = await app.app.inject({
+      method: "DELETE",
+      url: `/api/projects/${p.id}/files/sub/f.md`,
+      headers: headers(),
+    });
+    const { at } = res.json().undo;
+    const id = await deleteOf(p, "sub/f.md", "file");
+    await drive.removeFolder(p.path);
+    await member(p, second, "PUT");
+    await member(p, first, "DELETE");
+    await app.app.acl.attempt([{ kind: "project", projectId: p.id }]);
+    if (way === "undo")
+      expect((await post(`/${p.id}/undo`, { path: "sub/f.md", at })).statusCode).toBe(204);
+    else if (way === "deleted file")
+      expect(await restore(p, "sub/f.md", "file", id)).toEqual(restored("sub/f.md"));
+    else expect(await restore(p, "sub", "folder", id)).toEqual(restored("sub"));
+    return { p, path, first, second };
+  }
+
+  test.each(["undo", "deleted file", "deleted folder"])(
+    "what %s brings back has the access of the folder it is in, also after that changes",
+    async (way) => {
+      const { p, path, first, second } = await broughtBack(way);
+      try {
+        await expect.poll(() => reads(second, path), { timeout: 5000 }).toBe(true);
+        expect(await reads(first, path)).toBe(false);
+        await member(p, second, "DELETE");
+        await expect.poll(() => reads(second, path), { timeout: 5000 }).toBe(false);
+      } finally {
+        await drive.removeFolder(p.path);
+      }
+    },
+    60_000,
+  );
+
+  test("a restored file has its folder's access of now", async () => {
+    const { p, path, second } = await broughtBack("undo", { emptied: true });
+    try {
+      await expect.poll(() => reads(second, path), { timeout: 5000 }).toBe(true);
+    } finally {
+      await drive.removeFolder(p.path);
+    }
+  }, 60_000);
+
+  test("a file in a project's folder that has a list of its own at boot gets the folder's access", async () => {
+    const assigned = await agent();
+    const p = await project(name(), assigned);
+    try {
+      await drive.write(`${p.path}/f.md`, Buffer.from("f"));
+      await drive.setAcl(`${p.path}/f.md`, []);
+      expect(await reads(assigned, `${p.path}/f.md`)).toBe(false);
+      await app.app.acl.syncAll();
+      await expect.poll(() => reads(assigned, `${p.path}/f.md`), { timeout: 5000 }).toBe(true);
+    } finally {
+      await drive.removeFolder(p.path);
+    }
+  }, 60_000);
+
   test("a file is restored after a folder or a link was made and deleted at its name", async () => {
     const p = await project(name(), await agent());
     const at = (file: string) => `${p.path}/${file}`;

@@ -7,7 +7,7 @@ const SETTLE_MS = 60_000;
  * Whether `err` is, or comes from, a failure of the drive after which the change may still land. What the server refuses
  * itself never asked the drive to change anything.
  */
-function unclear(err: unknown): boolean {
+export function mayStillLand(err: unknown): boolean {
   for (let e = err; e instanceof Error; e = e.cause) if (e instanceof DriveError) return mayLand(e);
   return false;
 }
@@ -35,7 +35,7 @@ export class ProjectWrites {
     try {
       return await fn();
     } catch (err) {
-      if (unclear(err)) this.#landing.set(id, this.#now() + this.#settleMs);
+      if (mayStillLand(err)) this.#landing.set(id, this.#now() + this.#settleMs);
       throw err;
     } finally {
       const left = (this.#running.get(id) ?? 1) - 1;
