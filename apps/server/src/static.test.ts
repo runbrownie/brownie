@@ -55,7 +55,7 @@ test("the service worker and the offline page are served with no-cache, so a dep
   expect(offline.headers["cache-control"]).toBe("no-cache");
 });
 
-const APPS_ON = "frame-ancestors 'self' https://web.usebrownie.co";
+const APPS_ON = "frame-ancestors 'self' https://web.runbrownie.com";
 
 test("index.html may be framed only by the server and allowed apps", async () => {
   const root = await t.app.inject({ url: "/" });

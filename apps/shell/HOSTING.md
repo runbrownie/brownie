@@ -26,7 +26,7 @@ Each Brownie server only accepts an app origin it has been told about. On each s
 BROWNIE_CLIENT_ORIGINS=https://app.example.com
 ```
 
-Use exact origins, separated by commas: no wildcards and no paths. Keep `https://web.usebrownie.co` in the list if people also use the hosted app, for example `BROWNIE_CLIENT_ORIGINS=https://app.example.com,https://web.usebrownie.co`. Then restart the server.
+Use exact origins, separated by commas: no wildcards and no paths. Keep `https://web.runbrownie.com` in the list if people also use the hosted app, for example `BROWNIE_CLIENT_ORIGINS=https://app.example.com,https://web.runbrownie.com`. Then restart the server.
 
 ## https only
 

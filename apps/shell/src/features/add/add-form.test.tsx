@@ -64,7 +64,7 @@ const workspaces = (store: Store): WorkspacesContextValue => ({
     markSignedOut: async () => {},
   },
   meta: {
-    shellOrigin: "https://web.usebrownie.co",
+    shellOrigin: "https://web.runbrownie.com",
     store,
     fetch: async () => {
       throw new TypeError("Failed to fetch");
@@ -205,7 +205,7 @@ describe("AddForm", () => {
     expect(link).toHaveAttribute("target", "_blank");
     expect(link.getAttribute("rel")).toContain("noopener");
     expect(screen.getByRole("alert")).toHaveTextContent(
-      "a.example doesn't allow this app. An admin can allow web.usebrownie.co in the server's configuration.",
+      "a.example doesn't allow this app. An admin can allow web.runbrownie.com in the server's configuration.",
     );
     // The way on is the link, so focus goes there.
     expect(document.activeElement).toBe(link);

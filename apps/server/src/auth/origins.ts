@@ -1,7 +1,7 @@
 import type { Config } from "../config.ts";
 
 /** The hosted Brownie app, allowed when BROWNIE_CLIENT_ORIGINS is unset. */
-export const DEFAULT_CLIENT_ORIGIN = "https://web.usebrownie.co";
+export const DEFAULT_CLIENT_ORIGIN = "https://web.runbrownie.com";
 
 /**
  * The server's own browser origins: PUBLIC_URL's, plus DEV_WEB_ORIGIN (the Vite dev server) outside production.

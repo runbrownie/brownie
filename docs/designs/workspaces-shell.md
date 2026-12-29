@@ -1,7 +1,7 @@
 ---
 type: Design
 title: Brownie app shell (workspaces)
-description: "The shell at web.usebrownie.co: a dark 56px workspace rail on desktop and a switcher drawer from the server's own sidebar on phones, Add a server with ordered checks and the server's own sign-in under a shell-drawn trust bar, one-line workspace states, one notification permission with a per-workspace Notify switch, a minimal embedded mode, a team name and icon in Settings → Team, and an Open in the Brownie app step after invites."
+description: "The shell at web.runbrownie.com: a dark 56px workspace rail on desktop and a switcher drawer from the server's own sidebar on phones, Add a server with ordered checks and the server's own sign-in under a shell-drawn trust bar, one-line workspace states, one notification permission with a per-workspace Notify switch, a minimal embedded mode, a team name and icon in Settings → Team, and an Open in the Brownie app step after invites."
 tags: [design, workspaces, shell, pwa, push, settings]
 generated: { by: "claude-code/claude-opus-5-5", at: "2026-12-16T01:30:00Z" }
 x-of-generated-note: "product designer (of-product-desginer), from the CPO's brief; approved by the CPO 2026-12-16 (Or asked the CPO to approve this design)"
@@ -17,7 +17,7 @@ Or asked the CPO to approve this design without waiting for Or. The design below
 
 ## CPO rulings
 
-- **Allowed apps stay an operator setting** (section 9.2 changes). Or confirmed "an operator setting" for allowed client origins. The switch and the extra addresses are set in the server's configuration, not edited in the UI. Settings → Team shows the **Apps** group **read-only**: "Allow the Brownie app: On" (or Off) and the other addresses, with the note "Set in this server's configuration." The "doesn't allow this app" copy changes accordingly: "An admin can allow web.usebrownie.co in the server's configuration."
+- **Allowed apps stay an operator setting** (section 9.2 changes). Or confirmed "an operator setting" for allowed client origins. The switch and the extra addresses are set in the server's configuration, not edited in the UI. Settings → Team shows the **Apps** group **read-only**: "Allow the Brownie app: On" (or Off) and the other addresses, with the note "Set in this server's configuration." The "doesn't allow this app" copy changes accordingly: "An admin can allow web.runbrownie.com in the server's configuration."
 - **Open questions 1–13:** all accepted as proposed. Notably: ⌘/Ctrl+1–9 only in the installed app (3); the team icon as favicon and installed icon, with name-only as the v1 fallback if costly (8); the shell owns one theme (9); the one-time add code on the invite step, with one more sign-in as the v1 fallback if the CTO finds it too large (13).
 - **Out, as the initiative says:** http and local-network servers (the check 3b copy stays), native apps, the relay.
 
@@ -133,7 +133,7 @@ Top safe area: the shell fills it with the page ground and passes the insets to 
 ## 4. Add a server
 
 ### 4.1 Where
-`web.usebrownie.co/add` (also `/add?server=<host>` from the invite step, with the field filled and the checks run on load). It is a normal page in the content area of the shell, with the rail beside it on desktop, in the auth-page column (22rem): no panel, no illustration.
+`web.runbrownie.com/add` (also `/add?server=<host>` from the invite step, with the field filled and the checks run on load). It is a normal page in the content area of the shell, with the rail beside it on desktop, in the auth-page column (22rem): no panel, no illustration.
 
 ```
  Add a server                                   (Archivo 22/700)
@@ -158,7 +158,7 @@ Top safe area: the shell fills it with the page ground and passes the insets to 
 | 3b | Local or private (`localhost`, `*.local`, IPs) | Local and private addresses aren't supported yet. Use the server's public https address. | |
 | 4 | Reachable, certificate valid | Can't reach host. Check the address, and that the server is running. · A certificate error: host's certificate isn't trusted. The app only connects to servers with a valid certificate. · No network: You're offline. | **Try again** |
 | 5 | Is a Brownie server (discovery answers) | host doesn't look like a Brownie server. | |
-| 6 | Allows this app | host doesn't allow this app. An admin can allow web.usebrownie.co in the server's Settings. | Ghost **Open host** (its own tab) |
+| 6 | Allows this app | host doesn't allow this app. An admin can allow web.runbrownie.com in the server's Settings. | Ghost **Open host** (its own tab) |
 | 7 | Contract version supported | Update this server to use it in the app. host runs Brownie 1.4, older than this app supports. | **Open in its own tab** |
 | 7b | Server newer than the shell | This server needs a newer app. | **Reload to update** |
 | 8 | Already added | host is already in your workspaces. | **Open it** |
@@ -178,7 +178,7 @@ After the checks pass, the content area shows the **server's own sign-in page in
 ---
 
 ## 5. First run (no servers)
-At `web.usebrownie.co`, no rail (nothing to put in it), the auth-page column centred:
+At `web.runbrownie.com`, no rail (nothing to put in it), the auth-page column centred:
 ```
  [Wordmark]                                   (h-8, mb-10, as the auth pages)
  Add your Brownie server                      (Archivo 22/700)
@@ -207,7 +207,7 @@ The shell replaces the frame with one centred line, a muted second line, and the
 | **Unreachable** | The frame didn't load, or the server stops answering | Can't reach mindmount. | mindmount.example.com didn't answer. Your other workspaces aren't affected. (Offline: You're offline.) | **Try again** (primary), **Open in its own tab**, a ⋯ with Remove… |
 | **Signed out** | The server reports `signed-out`, or its token expires | Signed out of mindmount. | The server's own sign-in page follows. (The trust bar shows over its page: no state page is drawn, the frame's page is the state.) | The page's own |
 | **Too old** | Contract version unsupported | Update this server to use it in the app | mindmount runs Brownie 1.4, which is older than this app supports. An admin can update it. Until then it works in its own tab. | **Open in its own tab** (primary), **Check again** |
-| **Not allowed** | The server stops allowing this app | mindmount doesn't allow this app | An admin can allow web.usebrownie.co in the server's Settings. | **Open in its own tab** (primary), **Check again** |
+| **Not allowed** | The server stops allowing this app | mindmount doesn't allow this app | An admin can allow web.runbrownie.com in the server's Settings. | **Open in its own tab** (primary), **Check again** |
 | **Needs a newer app** | Server newer than the shell | This server needs a newer app | Reload to update the app. | **Reload** |
 - Auto-retry: unreachable retries after 5s, 15s, 60s, then every 5 minutes, and at once when the device comes back online; it stops showing "Try again" as a spinner while a retry runs ("Trying…").
 - **Loading** never shows a skeleton of the server's UI (the shell doesn't know it); it shows the mark only.
@@ -296,7 +296,7 @@ The Team page (`/settings/team`) gets a first group, **Workspace**, above Warm w
 - **Where the shell shows them:** the tile, the drawer row, the Notifications rows, push titles, the trust bar, the team row.
 
 ### 9.2 Allowed apps (operator setting)
-On the same page, a second group **Apps** with one switch, ink: **Allow the Brownie app** · "Lets web.usebrownie.co hold this server as a workspace." On by default. Under it, **Other app addresses** (a list of https origins, Add and Remove) · "Addresses of other Brownie apps you host, one per line." Both changes save with the page's save bar and take effect for new sign-ins; a person already in the app sees the "doesn't allow this app" state on its next check.
+On the same page, a second group **Apps** with one switch, ink: **Allow the Brownie app** · "Lets web.runbrownie.com hold this server as a workspace." On by default. Under it, **Other app addresses** (a list of https origins, Add and Remove) · "Addresses of other Brownie apps you host, one per line." Both changes save with the page's save bar and take effect for new sign-ins; a person already in the app sees the "doesn't allow this app" state on its next check.
 
 ### 9.3 Invite: "Open in the Brownie app"
 Invite links keep going to the server's own address. After sign-up with an invite, **before onboarding**, a full-screen step in the auth column (no rail, no panel; it is not drawn when the page is framed):
@@ -310,7 +310,7 @@ Invite links keep going to the server's own address. After sign-up with an invit
 
  You can add it to the app later from your account menu.     (muted)
 ```
-- **Open in the Brownie app** opens `web.usebrownie.co/add?server=<host>&code=<one-time code>` in a new tab. The shell exchanges the code for this workspace's token, so **there is no second sign-in**; the frame lands on the server's next page (onboarding for a new person). A code that expired or was used falls back to the server's own sign-in page inside the frame, under the trust bar.
+- **Open in the Brownie app** opens `web.runbrownie.com/add?server=<host>&code=<one-time code>` in a new tab. The shell exchanges the code for this workspace's token, so **there is no second sign-in**; the frame lands on the server's next page (onboarding for a new person). A code that expired or was used falls back to the server's own sign-in page inside the frame, under the trust bar.
 - **Continue in the browser** goes on to onboarding here.
 - Shown once, **only after an invite sign-up** (not the first, bootstrap owner) and not when the server can't support it (too old for itself is not a case; a server with the app switched off in 9.2 hides it).
 - The same action stays as a user-menu item, **Open in the Brownie app**, in the server's own tab or installed app, for anyone, any time.
@@ -331,10 +331,10 @@ Invite links keep going to the server's own address. After sign-up with an invit
 | Add page intro | Enter the address of your Brownie server. |
 | Field label · placeholder · note | Server address · brownie.example.com · We'll connect over https. |
 | Buttons | Continue · Checking… · Cancel · Try again · Use https://host · Open host · Open in its own tab · Check again · Reload · Reload to update · Open it |
-| Check errors | Enter your server's address. · That doesn't look like an address. Try brownie.example.com. · The app connects over https only. · Local and private addresses aren't supported yet. Use the server's public https address. · Can't reach host. Check the address, and that the server is running. · host's certificate isn't trusted. The app only connects to servers with a valid certificate. · You're offline. · host doesn't look like a Brownie server. · host doesn't allow this app. An admin can allow web.usebrownie.co in the server's Settings. · Update this server to use it in the app. host runs Brownie 1.4, older than this app supports. · This server needs a newer app. · host is already in your workspaces. |
+| Check errors | Enter your server's address. · That doesn't look like an address. Try brownie.example.com. · The app connects over https only. · Local and private addresses aren't supported yet. Use the server's public https address. · Can't reach host. Check the address, and that the server is running. · host's certificate isn't trusted. The app only connects to servers with a valid certificate. · You're offline. · host doesn't look like a Brownie server. · host doesn't allow this app. An admin can allow web.runbrownie.com in the server's Settings. · Update this server to use it in the app. host runs Brownie 1.4, older than this app supports. · This server needs a newer app. · host is already in your workspaces. |
 | Trust bar | Signing in to mindmount · host · Cancel · Waiting for the sign-in window… · Signed out of mindmount · host · Your browser blocked the sign-in window. Allow pop-ups for this app, then try again. |
 | First run | Add your Brownie server · Brownie runs on your own server. Enter its address to sign in here, alongside any other servers you use. · Don't have a server yet? Set one up · Got an invite? Open the link you were sent; it goes to your server's page. |
-| States | Can't reach mindmount. · host didn't answer. Your other workspaces aren't affected. · You're offline. · Trying… · Signed out of mindmount. · Update this server to use it in the app · mindmount runs Brownie 1.4, which is older than this app supports. An admin can update it. Until then it works in its own tab. · mindmount doesn't allow this app · An admin can allow web.usebrownie.co in the server's Settings. · This server needs a newer app · Reload to update the app. |
+| States | Can't reach mindmount. · host didn't answer. Your other workspaces aren't affected. · You're offline. · Trying… · Signed out of mindmount. · Update this server to use it in the app · mindmount runs Brownie 1.4, which is older than this app supports. An admin can update it. Until then it works in its own tab. · mindmount doesn't allow this app · An admin can allow web.runbrownie.com in the server's Settings. · This server needs a newer app · Reload to update the app. |
 | Rail and menus | Add a server · App settings · Workspaces · Mute notifications · Unmute notifications · Reload · Open in its own tab · Move up · Move down · Sign out of mindmount · Remove mindmount… · Skip to workspace |
 | Tooltip states | Can't reach it · Signed out · Needs an update · Doesn't allow this app · Muted |
 | Remove confirm | Remove mindmount from this app? · You'll be signed out here and stop getting its notifications. Nothing changes on the server, and you can add it again. · Cancel · Remove mindmount |
@@ -342,7 +342,7 @@ Invite links keep going to the server's own address. After sign-up with an invit
 | Notify strip | Get notified when agents need you in mindmount? · Turn on · Not now · Install the app to get notifications. · Install |
 | Notifications sheet | Notifications · This device · Notify on this device · Workspaces · Send a test · Muted workspaces don't send notifications or add to the badge. · What you get · Who needs you and how many, never what they wrote. Nothing for what you have open in front of you. (the device help line states are the PWA design's) |
 | Team row (server, embedded) | (the team name) · Switch workspace · ⌘1–9 |
-| Settings → Team | Workspace · Name · Shown in the Brownie app, in notifications and in this server's tab title. Leave empty for "Brownie". · Icon · Upload image · Reset to default · Square, at least 256 × 256. PNG, JPG or WebP. · Brownie mark (default) · Use this image · Cancel · Use an image at least 256 × 256. · Use a PNG, JPG or WebP under 2 MB. · Apps · Allow the Brownie app · Lets web.usebrownie.co hold this server as a workspace. · Other app addresses · Addresses of other Brownie apps you host, one per line. |
+| Settings → Team | Workspace · Name · Shown in the Brownie app, in notifications and in this server's tab title. Leave empty for "Brownie". · Icon · Upload image · Reset to default · Square, at least 256 × 256. PNG, JPG or WebP. · Brownie mark (default) · Use this image · Cancel · Use an image at least 256 × 256. · Use a PNG, JPG or WebP under 2 MB. · Apps · Allow the Brownie app · Lets web.runbrownie.com hold this server as a workspace. · Other app addresses · Addresses of other Brownie apps you host, one per line. |
 | Invite step | You're in. · Open mindmount in the Brownie app to have all your servers in one place, with notifications on your phone. · Open in the Brownie app · Continue in the browser · You can add it to the app later from your account menu. |
 | User menu (server) | Open in the Brownie app |
 Words: a **workspace** is a server as the app shows it, a **server** is the thing you add and own. The app says "Add a server" and "Workspaces", never "team" except in Settings → Team.
@@ -366,7 +366,7 @@ New messages and fields beyond the initiative's list, all small:
 ---
 
 ## 13. DESIGN.md amendments (exact)
-**13.1 New section, after Components → Navigation: "App shell (web.usebrownie.co)".**
+**13.1 New section, after Components → Navigation: "App shell (web.runbrownie.com)".**
 > **App shell.** The Brownie app is a separate, small web app that holds many servers as workspaces. Each workspace is that server's own UI in a frame. The shell's chrome is only the **rail**, the **trust bar**, and its states and pages (Add a server, first run, Notifications, App settings). It has no header, title or search of its own on desktop.
 > - **Rail** (from 768px): 56px wide, `brand-fudge` in light and `dark-rail` in dark with a 1px `dark-rule` against the dark sidebar, never collapsing. One 40px tile per workspace (the team icon, or the Brownie mark on a Fudge tile) at 72% opacity, 100% on hover; the selected tile has a 2px Paper ring with a 2px gap and a 3px × 20px Paper bar on the rail's edge. Unread is a Paper count pill (Fudge text, 11px/600 tabular, `99+`) at the tile's top-right; a muted workspace shows a hollow ring instead of a number; an attention state (unreachable, signed out, too old, not allowed) drops the tile to 40% and adds a `dark-crimson` alert chip bottom-right; mute adds a `BellOff` chip. Selection, unread and attention never use Caramel. A dashed 40px + tile and an App settings button follow. Tooltips give the name, and the address only when two workspaces share the name.
 > - **Phone:** no chrome. The switcher is a bottom drawer opened from the team row at the top of the server's own sidebar drawer (a message from the frame), which shows the team icon and name, a switcher chevron and other workspaces' unread; the nav button carries an `ink` dot when others have unread. A shell state or page draws a standard 48px header with the same control.

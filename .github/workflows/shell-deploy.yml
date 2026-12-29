@@ -1,6 +1,6 @@
 name: Deploy the Brownie app
 
-# Builds apps/shell and publishes it to the Cloudflare Pages project behind web.usebrownie.co.
+# Builds apps/shell and publishes it to the Cloudflare Pages project behind web.runbrownie.com.
 # The paths are everything the shell build reads: its own files, apps/web's source (the `@/` alias and
 # the shared stylesheets), the icon script and brand masters, packages/shared, and the install inputs.
 on:

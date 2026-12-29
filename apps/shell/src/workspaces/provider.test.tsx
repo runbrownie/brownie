@@ -9,7 +9,7 @@ import { fakeBrowser, fakeServers } from "~/push/fake-push.ts";
 import { createShellRouter } from "~/router.tsx";
 import { WorkspacesContext, type WorkspacesContextValue, WorkspacesProvider } from "./provider.tsx";
 
-const SHELL_ORIGIN = "https://web.usebrownie.co";
+const SHELL_ORIGIN = "https://web.runbrownie.com";
 
 function workspace(host: string, order: number, patch: Partial<Workspace> = {}): Workspace {
   return {

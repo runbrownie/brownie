@@ -204,9 +204,9 @@ test("in its own tab, with allowed apps, the menu opens the minted link in a new
   const api = mockApi({
     "GET /api/agents?ended=exclude": () => json({ agents: [], running: { count: 0 } }),
     "GET /api/agents?ended=only": () => json({ agents: [], more: false, running: { count: 0 } }),
-    "GET /api/shell": shellWithApps(["https://web.usebrownie.co"]),
+    "GET /api/shell": shellWithApps(["https://web.runbrownie.com"]),
     "POST /api/shell/codes": () =>
-      json({ url: "https://web.usebrownie.co/add#code=c1", expiresAt: "x" }, 201),
+      json({ url: "https://web.runbrownie.com/add#code=c1", expiresAt: "x" }, 201),
   });
   const tab = { opener: {} as unknown, close: vi.fn(), location: { replace: vi.fn() } };
   vi.stubGlobal(
@@ -218,7 +218,7 @@ test("in its own tab, with allowed apps, the menu opens the minted link in a new
     await within(menu).findByRole("menuitem", { name: "Open in the Brownie app" }),
   );
   await vi.waitFor(() =>
-    expect(tab.location.replace).toHaveBeenCalledWith("https://web.usebrownie.co/add#code=c1"),
+    expect(tab.location.replace).toHaveBeenCalledWith("https://web.runbrownie.com/add#code=c1"),
   );
   expect(api.calls.some((c) => c.method === "POST" && c.url === "/api/shell/codes")).toBe(true);
 });
@@ -227,7 +227,7 @@ test("embedded, the menu has no Open in the Brownie app", async () => {
   mockApi({
     "GET /api/agents?ended=exclude": () => json({ agents: [], running: { count: 0 } }),
     "GET /api/agents?ended=only": () => json({ agents: [], more: false, running: { count: 0 } }),
-    "GET /api/shell": shellWithApps(["https://web.usebrownie.co"]),
+    "GET /api/shell": shellWithApps(["https://web.runbrownie.com"]),
   });
   embedShell();
   const menu = await openUserMenu();

@@ -127,7 +127,7 @@ describe("state panels", () => {
     });
     expect(screen.getByText("Team a.example doesn't allow this app")).toBeVisible();
     expect(
-      screen.getByText("An admin can allow web.usebrownie.co in the server's configuration."),
+      screen.getByText("An admin can allow web.runbrownie.com in the server's configuration."),
     ).toBeVisible();
   });
 

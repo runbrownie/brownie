@@ -22,7 +22,7 @@
 5. The machine is shared with the live factory. Stop processes only by your own pid file or port, never pkill/killall by pattern. Scratch files only in your own /tmp/<name> directory, never in the worktree. Delete only there, with absolute paths, never after a cd in the same command.
 6. If a command is denied, stop and report the command and the reason to me. Don't make the same change by another route until I reply. Exception: "Classifier unavailable" means retry after a short wait.
 7. Never print secrets or environment values (never dump env). Pipe raw Docker exec streams through tr -d '\000'.
-8. On GitHub use plain names only: no factory mentions, every @handle in backticks. No secrets or deployment hostnames other than the public web.usebrownie.co.
+8. On GitHub use plain names only: no factory mentions, every @handle in backticks. No secrets or deployment hostnames other than the public web.runbrownie.com.
 9. Keep the repo binary-clean: no images or binaries committed. Screenshots go to /tmp, then onto the PR with `gh pr comment <n> --attach './x.png#alt'`.
 10. Product questions go to the CPO, design questions to the designer (via the CPO here), technical questions to you.
 11. No backward compatibility and no migrations concerns (pre-release), EXCEPT the shell contract, which is versioned and kept compatible.
@@ -57,10 +57,10 @@ The content, in this order:
 1. What it is: the Brownie app, static files, served from its own https origin.
 2. "Headers": every response needs the headers in `_headers` (Cloudflare Pages and Netlify read that file as is). For nginx or Caddy, translate each line, with one worked nginx `add_header … always;` example for the CSP line and for `Cache-Control: no-store` on `/`, `/index.html`, `/sw.js`, `/manifest.webmanifest`, `/theme-boot.js`.
 3. "SPA fallback": unknown paths (`/w/...`, `/add`) serve `index.html` with status 200.
-4. "Allow your app on your servers": `BROWNIE_CLIENT_ORIGINS=https://<your app origin>` on each server (and keep `https://web.usebrownie.co` in the list if people also use the hosted app).
+4. "Allow your app on your servers": `BROWNIE_CLIENT_ORIGINS=https://<your app origin>` on each server (and keep `https://web.runbrownie.com` in the list if people also use the hosted app).
 5. "https only".
 
-- [ ] **Step 1: Write it.** No hostnames other than web.usebrownie.co and `example.com` placeholders.
+- [ ] **Step 1: Write it.** No hostnames other than web.runbrownie.com and `example.com` placeholders.
 - [ ] **Step 2: Commit** `docs(shell): how to host the Brownie app yourself`.
 
 ### Task 2: The shell job and the release asset

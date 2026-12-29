@@ -5,7 +5,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vite
 import { makeTestApp, signUp } from "../test/helpers.ts";
 
 /** The default allowed Brownie app (BROWNIE_CLIENT_ORIGINS unset). */
-const APP = "https://web.usebrownie.co";
+const APP = "https://web.runbrownie.com";
 const INVALID = {
   error: { code: "code_invalid", message: "This link has expired or was already used." },
 };

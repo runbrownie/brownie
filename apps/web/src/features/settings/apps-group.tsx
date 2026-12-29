@@ -2,7 +2,7 @@ import { useTeamAppOrigins } from "@/lib/team-identity";
 import { smallClass } from "./shared";
 
 /** The address of the hosted Brownie app (design §9.2). */
-const BROWNIE_APP = "https://web.usebrownie.co";
+const BROWNIE_APP = "https://web.runbrownie.com";
 
 /**
  * Settings → Team, Apps: which Brownie apps may hold this server as a workspace. Read only: the operator sets it in
@@ -22,7 +22,7 @@ export function AppsGroup() {
           {`Allow the Brownie app: ${origins.includes(BROWNIE_APP) ? "On" : "Off"}`}
         </p>
         <p className={`${smallClass} text-muted-foreground`}>
-          Lets web.usebrownie.co hold this server as a workspace.
+          Lets web.runbrownie.com hold this server as a workspace.
         </p>
       </div>
       {others.length > 0 ? (

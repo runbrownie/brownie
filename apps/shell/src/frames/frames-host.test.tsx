@@ -10,7 +10,7 @@ import {
   WorkspacesProvider,
 } from "~/workspaces/provider.tsx";
 
-const SHELL_ORIGIN = "https://web.usebrownie.co";
+const SHELL_ORIGIN = "https://web.runbrownie.com";
 
 function workspace(host: string, order: number, patch: Partial<Workspace> = {}): Workspace {
   return {

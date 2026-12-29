@@ -38,8 +38,8 @@ test("with client origins off, trusted is own only", () => {
 
 test("isClientOrigin is true for a listed origin and false for the server's own origin and for undefined", () => {
   const config = loadConfig(env);
-  expect(isClientOrigin(config, "https://web.usebrownie.co")).toBe(true);
+  expect(isClientOrigin(config, "https://web.runbrownie.com")).toBe(true);
   expect(isClientOrigin(config, "https://factory.example")).toBe(false);
   expect(isClientOrigin(config, undefined)).toBe(false);
-  expect(isClientOrigin(config, "https://web.usebrownie.co.evil.example")).toBe(false);
+  expect(isClientOrigin(config, "https://web.runbrownie.com.evil.example")).toBe(false);
 });

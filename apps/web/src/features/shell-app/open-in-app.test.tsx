@@ -14,7 +14,7 @@ vi.mock("@/lib/ws", () => ({
   connectWs: () => ({ close() {}, status: () => "open", send: () => true }),
 }));
 
-const MINTED = "https://web.usebrownie.co/add?server=mindmount.example#code=one-time";
+const MINTED = "https://web.runbrownie.com/add?server=mindmount.example#code=one-time";
 const TROUBLE = "Couldn't open the Brownie app. Try again.";
 
 /** The tab `window.open` hands back: what the page does to it is what the user ends up with. */

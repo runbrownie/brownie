@@ -6,7 +6,7 @@ import { testPng } from "../test/png.ts";
 import { testRef } from "../test/principals.ts";
 import { BROWNIE_VERSION } from "../version.ts";
 
-const APP = "https://web.usebrownie.co";
+const APP = "https://web.runbrownie.com";
 
 let t: Awaited<ReturnType<typeof makeTestApp>>;
 beforeAll(async () => {
@@ -73,7 +73,7 @@ test("discovery without an Origin says not allowed", async () => {
 });
 
 test("an origin that only looks like the allowed app is not allowed", async () => {
-  for (const origin of [`${APP}.evil.example`, `${APP}/`, "http://web.usebrownie.co", "null"]) {
+  for (const origin of [`${APP}.evil.example`, `${APP}/`, "http://web.runbrownie.com", "null"]) {
     expect((await discover({ origin })).json().allowed).toBe(false);
   }
 });

@@ -76,8 +76,8 @@ test("an embed origin the server doesn't allow → nothing posted, not embedded"
 test.each([
   ["a path", `${SHELL}/x`],
   ["a trailing slash", `${SHELL}/`],
-  ["credentials", "https://u:p@web.usebrownie.co"],
-  ["not a URL", "web.usebrownie.co"],
+  ["credentials", "https://u:p@web.runbrownie.com"],
+  ["not a URL", "web.runbrownie.com"],
   ["javascript:", "javascript:alert(1)"],
 ])("an embed with %s is not a candidate", (_, embed) => {
   const search = `?embed=${encodeURIComponent(embed)}&v=1`;
@@ -296,7 +296,7 @@ test("waiting for the first shell-state resolves with it", async () => {
 });
 
 test.each([
-  ["/inbox?embed=https%3A%2F%2Fweb.usebrownie.co&v=1", "/inbox"],
+  ["/inbox?embed=https%3A%2F%2Fweb.runbrownie.com&v=1", "/inbox"],
   ["/inbox?a=b%20c&embed=x&v=1&z=1#h", "/inbox?a=b%20c&z=1#h"],
   ["/tasks/T-1#c", "/tasks/T-1#c"],
   ["/?v=1", "/"],
