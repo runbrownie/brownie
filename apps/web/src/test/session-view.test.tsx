@@ -430,12 +430,45 @@ test("Load earlier prepends without a new-events pill; a failure says so and a l
   expect(screen.queryByRole("button", { name: "Load earlier" })).not.toBeInTheDocument();
 });
 
+/**
+ * The timeline follows scrolls and resizes from an effect, which can run after its rows are on screen: a test that
+ * scrolls or resizes first waits for `following(scroller)`, or nothing hears it. Call before the render.
+ */
+function watchResizes() {
+  const observers: { cb: ResizeObserverCallback; targets: Element[] }[] = [];
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      private readonly o: (typeof observers)[number];
+      constructor(cb: ResizeObserverCallback) {
+        this.o = { cb, targets: [] };
+        observers.push(this.o);
+      }
+      observe(el: Element) {
+        this.o.targets.push(el);
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  return {
+    following: (scroller: Element) =>
+      vi.waitFor(() => expect(observers.flatMap((o) => o.targets)).toContain(scroller)),
+    resize: () =>
+      act(() => {
+        for (const o of observers) o.cb([], {} as ResizeObserver);
+      }),
+  };
+}
+
 test("scrolled up, live rows are counted into the pill (singular, then plural)", async () => {
+  const resizes = watchResizes();
   renderApp(`/agents/${refFor("dev")}/session`, alice);
   await screen.findByText("Two entries.");
   const scroller = screen.getByRole("log", { name: "Session" }).parentElement as HTMLElement;
   Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 2000 });
   Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 500 });
+  await resizes.following(scroller);
   scroller.scrollTop = 1500; // at the bottom
   fireEvent.scroll(scroller);
   scroller.scrollTop = 100; // the reader scrolls up
@@ -451,25 +484,13 @@ test("scrolled up, live rows are counted into the pill (singular, then plural)",
 });
 
 test("pinned to the bottom, a content resize (queued block, working line) keeps it pinned", async () => {
-  const observers: ResizeObserverCallback[] = [];
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      constructor(cb: () => void) {
-        observers.push(cb);
-      }
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
+  const resizes = watchResizes();
   renderApp(`/agents/${refFor("dev")}/session`, alice);
   await screen.findByText("Two entries.");
   const scroller = screen.getByRole("log", { name: "Session" }).parentElement as HTMLElement;
+  await resizes.following(scroller);
   Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 900 });
-  act(() => {
-    for (const cb of observers) cb([], {} as ResizeObserver);
-  });
+  resizes.resize();
   expect(scroller.scrollTop).toBe(900);
 });
 
