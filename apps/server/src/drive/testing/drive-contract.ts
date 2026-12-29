@@ -29,6 +29,7 @@ const withinOneMinute = async () => {
  */
 export function driveContract<D extends DriveClient>(make: () => D, options: ContractOptions<D>) {
   const fresh = () => ({ drive: make(), root: `/t-${randomUUID().slice(0, 8)}` });
+  const { settingsOf } = options;
 
   describe("the drive contract", () => {
     test("a write then a read returns the bytes and the same etag", async () => {
@@ -530,6 +531,79 @@ export function driveContract<D extends DriveClient>(make: () => D, options: Con
       expect(await drive.stat(`${root}/f.txt`)).toMatchObject({ kind: "file", size: 1 });
       await drive.remove(`${root}/f.txt`);
       expect(await drive.stat(`${root}/f.txt`)).toBeUndefined();
+    });
+
+    /** A shared folder with a list and history, a file in it that is deleted, and the folder made again with a list. */
+    async function deletedAndRemade(before: AclEntry[], after: AclEntry[], own?: AclEntry[]) {
+      const { drive, root } = fresh();
+      const file = `${root}/f.md`;
+      await drive.setAcl(root, before);
+      await drive.setAnchor(root, "on");
+      await drive.write(file, Buffer.from("f"));
+      if (own) await drive.setAcl(file, own);
+      const at = new Date();
+      await sleep(10);
+      await drive.remove(file);
+      await drive.removeFolder(root);
+      await drive.setAcl(root, after);
+      await drive.setAnchor(root, "on");
+      return { drive, root, file, at };
+    }
+    const reader = (id: string, write = false): AclEntry => ({ principal: `user:${id}`, write });
+
+    test.each([
+      ["the same list", [reader("a", true)], [reader("a", true)], undefined],
+      ["a list with less", [reader("a", true), reader("b")], [reader("a")], undefined],
+      ["a list with one more", [reader("a")], [reader("a"), reader("b")], [reader("a")]],
+      ["a list with more rights", [reader("a")], [reader("a", true)], [reader("a")]],
+      ["another list after an empty one", [], [reader("a")], []],
+    ])(
+      "a deleted file restored into a folder made again with %s",
+      async (_, before, after, kept) => {
+        const { drive, file, at } = await deletedAndRemade(before, after);
+        await drive.restore(file, at);
+        expect((await settingsOf(drive, file)).list).toEqual(kept);
+      },
+    );
+
+    test("a list that a restore gives a file is a row of the log, and can be removed", async () => {
+      const { drive, root, file, at } = await deletedAndRemade([reader("a")], [reader("b")]);
+      const mark = (await drive.lastChangeId(root)) ?? 0;
+      await drive.restore(file, at);
+      const id = (await drive.stat(file))?.id;
+      const rows = (await drive.changes(root, { recursive: true, op: "acl" })).changes;
+      expect(rows.filter((c) => c.id > mark).map((c) => [c.fileId, c.path])).toEqual([[id, file]]);
+      expect(await drive.removeAcl(file)).toBe(true);
+    });
+
+    test("a deleted file restored to another name takes the list of its folder there", async () => {
+      const { drive, root, file, at } = await deletedAndRemade([reader("a")], [reader("b")]);
+      await drive.restore(file, at, { to: `${root}/g.md` });
+      expect((await settingsOf(drive, `${root}/g.md`)).list).toBeUndefined();
+    });
+
+    test("a deleted file that had its own list gets it back, under another name too", async () => {
+      const { drive, root, file, at } = await deletedAndRemade(
+        [reader("a")],
+        [reader("a")],
+        [reader("c")],
+      );
+      await drive.restore(file, at, { to: `${root}/g.md` });
+      expect((await settingsOf(drive, `${root}/g.md`)).list).toEqual([reader("c")]);
+    });
+
+    test("a deleted file restored into the folder it was in takes the folder's list of now", async () => {
+      const { drive, root } = fresh();
+      const file = `${root}/f.md`;
+      await drive.setAcl(root, [reader("a")]);
+      await drive.setAnchor(root, "on");
+      await drive.write(file, Buffer.from("f"));
+      const at = new Date();
+      await sleep(10);
+      await drive.remove(file);
+      await drive.setAcl(root, [reader("a"), reader("b")]);
+      await drive.restore(file, at);
+      expect((await settingsOf(drive, file)).list).toBeUndefined();
     });
 
     test("restore of a path with no history rejects", async () => {
@@ -1390,6 +1464,8 @@ function historyContract<D extends DriveClient>(make: () => D) {
       ["create", "/proj/b.md", true],
       ["delete", "/proj/a.md", true],
       ["restore", "/proj/a.md", true],
+      // The deleted file gets its own list back.
+      ["acl", "/proj/a.md", false],
       ["restore", "/proj/a.md", true],
       ["restore", "/proj/c.md", true],
     ]);

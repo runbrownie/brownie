@@ -126,6 +126,10 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
   const anchors = new Map<string, "on" | "off">();
   /** A file's versions, oldest first, by its id: they follow it through every move. */
   const versions = new Map<string, Version[]>();
+  /** The entries last set on each id that had a list. A removal keeps them. */
+  const lastEntries = new Map<string, AclEntry[]>();
+  /** What a deleted file's access was: its own list, else the folder above that had one. */
+  const gone = new Map<string, { own?: AclEntry[]; carrier?: string }>();
   /** Who the call that runs is made as (`as`). */
   const acting = new AsyncLocalStorage<string>();
   const actorNow = () => acting.getStore() ?? "brownie";
@@ -338,10 +342,39 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
     });
     return etagOf(f);
   };
+  /** The nearest folder above the path that has a list. */
+  const carrierAbove = (p: string): string | undefined => {
+    for (let d = parent(p); ; d = parent(d)) {
+      if (acls.has(d)) return d;
+      if (d === "/") return undefined;
+    }
+  };
+  /**
+   * The list a deleted file gets as its own when it comes back to `dest`, as on the real drive: the one it had, else
+   * none at another path than `from`, its own. At its own path it gets the last list of the folder that gave it access,
+   * unless that folder still does or the one there now grants nothing more.
+   */
+  const listOnReturn = (id: string, from: string, dest: string): AclEntry[] | undefined => {
+    const was = gone.get(id);
+    if (!was || was.own) return was?.own;
+    if (dest !== from) return undefined;
+    const above = carrierAbove(dest);
+    if (above === undefined || identify(above) === was.carrier) return undefined;
+    const last = (was.carrier !== undefined && lastEntries.get(was.carrier)) || [];
+    const covered = (acls.get(above) as AclEntry[]).every((now) =>
+      last.some((then) => then.principal === now.principal && (then.write || !now.write)),
+    );
+    return covered ? undefined : last;
+  };
   /** Takes the file at the path away, with its own list. */
   const deleted = (p: string, operation = randomUUID()) => {
     const f = files.get(p);
     if (!f) return;
+    const above = carrierAbove(p);
+    gone.set(f.id, {
+      own: acls.get(p),
+      carrier: above === undefined ? undefined : identify(above),
+    });
     files.delete(p);
     acls.delete(p);
     const change = ++lastId;
@@ -571,6 +604,7 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
       const operation = randomUUID();
       const isNew = !files.has(p) && !ids.has(p);
       const id = identify(p);
+      lastEntries.set(id, entries);
       if (isNew) logged({ op: "policy", operation, fileId: id, path: p });
       logged({ op: "acl", operation, fileId: id, path: p });
       return { id };
@@ -643,7 +677,13 @@ export function createFakeDrive(o: { timeoutMs?: number; limit?: number } = {}):
         }
         // A file that is still somewhere else stays: what is written here is another one.
         const id = places().has(file.id) ? randomUUID() : file.id;
+        const own = !cur && id === file.id ? listOnReturn(id, p, dest) : undefined;
         put(dest, Buffer.from(file.body), undefined, { ...source, id });
+        if (own) {
+          acls.set(dest, own);
+          lastEntries.set(id, own);
+          logged({ op: "acl", fileId: id, path: dest });
+        }
         return;
       }
       const back = [...versions].flatMap(([id, list]) => {
