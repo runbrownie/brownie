@@ -1,7 +1,6 @@
 import { createPrivateKey, createPublicKey, sign } from "node:crypto";
 import { deriveKey } from "../crypto/keys.ts";
 import { callFailure, type DriveClient, DriveError, noAnswer } from "./client.ts";
-import { MINDMOUNT_VERSION } from "./mount-config.ts";
 
 export type DriveClaims = {
   sub: string;
@@ -108,7 +107,13 @@ async function servedPaths(driveUrl: string, timeoutMs: number): Promise<object>
 }
 
 /**
- * Boot: the drive server must be mindmount `MINDMOUNT_VERSION` or later. It reports no version of its own, so its API
+ * The oldest drive server Brownie works with, which can be older than the mount it runs (`MINDMOUNT_VERSION`). When it's
+ * raised, `checkDriveVersion` needs a route or field that is new in that version.
+ */
+const OLDEST_DRIVE_SERVER = "0.0.2-rc.1";
+
+/**
+ * Boot: the drive server must be mindmount `OLDEST_DRIVE_SERVER` or later. It reports no version of its own, so its API
  * tells: `/v1/executable` is new in 0.0.2-rc.1.
  */
 export async function checkDriveVersion(
@@ -120,6 +125,6 @@ export async function checkDriveVersion(
   });
   if (!Object.hasOwn(paths, "/v1/executable"))
     throw new Error(
-      `The drive server at ${driveUrl} is too old. Brownie needs mindmount ${MINDMOUNT_VERSION} or later.`,
+      `The drive server at ${driveUrl} is too old. Brownie needs mindmount ${OLDEST_DRIVE_SERVER} or later.`,
     );
 }

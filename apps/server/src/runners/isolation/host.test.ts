@@ -687,7 +687,7 @@ test("this machine's Host runner reports FUSE mounts, mindmount and harness rows
   const files = new Map([["/etc/fuse.conf", "# mount_max = 1000\n#user_allow_other\n"]]);
   const bins = new Map([
     ["/usr/bin/fusermount3", ""],
-    ["/opt/mm/mindmount", "mindmount 0.0.2-rc.1\n"],
+    ["/opt/mm/mindmount", "mindmount 0.0.3-rc.1\n"],
     ["/opt/claude", "2.1.0 (Claude Code)\n"],
   ]);
   const connection = new FakeConnection({
@@ -743,7 +743,7 @@ test("this machine's Host runner reports FUSE mounts, mindmount and harness rows
   const rows = await host.check();
   expect(rows.map(({ id, status, title }) => ({ id, status, title }))).toEqual([
     { id: "fusermount", status: "ok", title: "FUSE mounts" },
-    { id: "mindmount", status: "failed", title: "mindmount 0.0.2-rc.1 isn't installed." },
+    { id: "mindmount", status: "failed", title: "mindmount 0.0.3-rc.1 isn't installed." },
     { id: "harness_claude", status: "failed", title: "Claude Code isn't installed for or." },
     { id: "harness_codex", status: "failed", title: "Codex isn't installed for or." },
   ]);
@@ -794,18 +794,18 @@ test("mindmount takes the version from the second word of its --version line", a
     })
       .check()
       .then((rows) => rows.find((r) => r.id === "mindmount"));
-  expect(await line("mindmount 0.0.2-rc.1 (commit 701a9f0cf79d)\n")).toMatchObject({
+  expect(await line("mindmount 0.0.3-rc.1 (commit 14701134c43e)\n")).toMatchObject({
     status: "ok",
   });
-  expect(await line("mindmount 0.0.2 (commit 701a9f0cf79d)\n")).toEqual({
+  expect(await line("mindmount 0.0.2 (commit 14701134c43e)\n")).toEqual({
     id: "mindmount",
     name: "mindmount",
     status: "failed",
-    title: "mindmount 0.0.2-rc.1 isn't installed.",
+    title: "mindmount 0.0.3-rc.1 isn't installed.",
     link: { text: "How to install mindmount", url: MINDMOUNT_DOCS_URL },
   });
   // The pinned version only counts as the version, not as any other word of the line.
-  expect(await line("mindmount 0.0.3 (0.0.2-rc.1)\n")).toMatchObject({ status: "failed" });
+  expect(await line("mindmount 0.0.4 (0.0.3-rc.1)\n")).toMatchObject({ status: "failed" });
 });
 
 test("a Host's paths home is the host user's home, and the harness runs with that HOME", () => {

@@ -4,9 +4,8 @@ import { DRIVE_REJECTED_NAMES } from "./names.ts";
 
 /**
  * The mindmount release Brownie is pinned to (spec §3): the sidecar's image and a Host runner's `mindmount`.
- * When it's raised, `checkDriveVersion` needs a route or field that is new in that version.
  */
-export const MINDMOUNT_VERSION = "0.0.2-rc.1";
+export const MINDMOUNT_VERSION = "0.0.3-rc.1";
 /** The mount image a Docker runner's sidecar and share cleanup run (spec §7.5), pinned. */
 export const MOUNT_IMAGE = `ghcr.io/mindmount-ai/mindmount:${MINDMOUNT_VERSION}`;
 /** The start failure when the drive's mount doesn't come up (spec §7.4, §7.5). */
