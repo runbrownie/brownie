@@ -3598,21 +3598,21 @@ describe("files in a shared folder", () => {
   });
 
   test("that can't lose it leaves the project settled", async () => {
-    const { drive, acl, pass, restart } = setup();
+    const { drive, acl, restart } = setup();
     const { p, file } = await withOwnList(drive, acl);
     keepsItsList(drive, file);
     const next = restart();
     await next.syncAll();
-    await pass(MINUTE);
+    await vi.advanceTimersByTimeAsync(MINUTE);
     let settled = false;
     void next.whenSettled(p.id).then(() => {
       settled = true;
     });
-    await vi.waitFor(async () => {
-      await vi.advanceTimersByTimeAsync(MINUTE);
-      await next.attempt([]);
-      expect(settled).toBe(true);
-    });
+    // The minute queued a second write of every list boot wrote, one for each agent that earlier
+    // tests left among them. That can take longer than `waitFor` allows, so it is awaited first.
+    await next.attempt([]);
+    await vi.waitFor(() => expect(settled).toBe(true));
+    expect(drive.acl(file)).toBeDefined();
   });
 
   test("are still found after a failed try and many later changes of lists", async () => {
