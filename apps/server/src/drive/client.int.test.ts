@@ -192,12 +192,16 @@ describe.skipIf(!enabled)("httpDriveClient against mindmount", () => {
       await drive.link(`${folder}/skills`, elsewhere);
       const prepare = new DrivePrepare({
         drive,
+        aclDrive: drive,
         library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
         harnesses: createHarnessRegistry([
           createCodexAdapter({ bins: { host: "codex", docker: "codex" } }),
         ]),
         generatedAcl: async () => [],
+        rewriteAcl: () => {},
+        onUnansweredAcl: () => {},
         hasSharedFolder: async () => false,
+        listReachedShared: async () => false,
         log: { info() {}, warn: (o) => void warned.push(o) },
       });
       const dir = `${folder}/skills/mine`;
@@ -252,12 +256,16 @@ describe.skipIf(!enabled)("httpDriveClient against mindmount", () => {
     const lost: string[] = [];
     const prepare = new DrivePrepare({
       drive,
+      aclDrive: drive,
       library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
       harnesses: createHarnessRegistry([
         createAgyAdapter({ bins: { host: "agy", docker: "agy" } }),
       ]),
       generatedAcl: async () => [],
+      rewriteAcl: () => {},
+      onUnansweredAcl: () => {},
       hasSharedFolder: async () => false,
+      listReachedShared: async () => false,
       onSignInLost: async (_kind, accountKey) => void lost.push(accountKey),
     });
     const start = () =>
@@ -406,7 +414,7 @@ describe.skipIf(!enabled)("httpDriveClient against mindmount", () => {
     const text = async (p: string) => (await drive.read(p))?.body.toString();
     const cases = [
       {
-        store: new ChatgptAccounts({ drive, log }),
+        store: new ChatgptAccounts({ drive, aclDrive: drive, log }),
         folder: accountFolder(key),
         file: accountFile(key),
       },
@@ -443,8 +451,13 @@ describe.skipIf(!enabled)("httpDriveClient against mindmount", () => {
           code: "outside_folder",
         });
         await drive.write(there, Buffer.from("elsewhere"));
+        await drive.setAcl(elsewhere, [{ principal: "user:u1", write: true }]);
+        const list = await get("/v1/acl", elsewhere);
+        const entries = await drive.list(elsewhere);
         await expect(store.save(key, Buffer.from("four"))).rejects.toThrow("Could not store");
         expect(await text(there)).toBe("elsewhere");
+        expect(await get("/v1/acl", elsewhere)).toEqual(list);
+        expect(await drive.list(elsewhere)).toEqual(entries);
         expect(msgs).toHaveLength(1);
         if (folder === agyAccountFolder(key))
           expect(await check("five")).toEqual({ status: "refused" });

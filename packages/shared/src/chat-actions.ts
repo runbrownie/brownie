@@ -45,6 +45,10 @@ export const ACTION_VERBS = [
   "session_ended",
   "session_restored",
   "session_reset",
+  "project_created",
+  "project_updated",
+  "project_agents_added",
+  "project_agents_removed",
 ] as const;
 export type ActionVerb = (typeof ACTION_VERBS)[number];
 
@@ -59,6 +63,7 @@ export const ACTION_SUBJECT_KINDS = [
   "settings",
   "schedule",
   "task",
+  "project",
 ] as const;
 export type ActionSubjectKind = (typeof ACTION_SUBJECT_KINDS)[number];
 
@@ -86,6 +91,13 @@ export const actionTargetSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("kit"), name: z.string() }),
 ]);
 export type ActionTarget = z.infer<typeof actionTargetSchema>;
+
+/**
+ * One agent added to or removed from a project: its ref, and its handle when the row was written, kept only when the
+ * row's owner could see it then.
+ */
+export const actionAgentSchema = z.object({ ref: z.string(), handle: z.string().nullable() });
+export type ActionAgent = z.infer<typeof actionAgentSchema>;
 
 /**
  * A sensitive row's parts, so a client renders it from words and names rather than from the stored sentence:
@@ -126,7 +138,7 @@ export type ChatActionActor = z.infer<typeof chatActionActorSchema>;
  * change reached several or the row isn't a kit's. `failed` with `reason` (the refusal sentence) is a refused
  * write. `turnId` is the Chief of Staff's turn the write happened in, null when it had none open. `change`, `object`,
  * `target` and `count` are a sensitive row's parts (`actionPartsSchema`); `effect` stays its plain sentence for logs
- * and accessible names.
+ * and accessible names. `agents` is who a successful row added to or removed from a project, absent on every other.
  */
 export const chatActionSchema = actionPartsSchema.extend({
   verb: z.enum(ACTION_VERBS),
@@ -134,6 +146,7 @@ export const chatActionSchema = actionPartsSchema.extend({
   subject: z.string(),
   effect: z.string().nullable(),
   detail: z.string().nullable(),
+  agents: z.array(actionAgentSchema).optional(),
   carrierRef: z.string().nullable().optional(),
   failed: z.boolean(),
   reason: z.string().nullable(),

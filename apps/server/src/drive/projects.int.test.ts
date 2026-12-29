@@ -11,12 +11,13 @@ import { createHarnessRegistry } from "../harnesses/registry.ts";
 import { AgentTokens } from "../mcp/tokens.ts";
 import { agentRecords } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
+import { ProjectService } from "../projects/project-service.ts";
 import { moveWorkload } from "../runners/move.ts";
 import { upsertThisMachineRunners } from "../runners/runners-service.ts";
 import { createFakeRunner } from "../runners/testing/fake-runner.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { seedTestUser, testRef } from "../test/principals.ts";
-import { AclSync } from "./acl-sync.ts";
+import { AclSync, orgChangeJobs } from "./acl-sync.ts";
 import { type AclEntry, type DriveClient, httpDriveClient } from "./client.ts";
 import { driveIssuer } from "./issuer.ts";
 import {
@@ -52,10 +53,11 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
 
   // `describe.skipIf` still runs this body, so nothing here may need the drive's settings.
   const tokens = enabled ? new DriveTokens(driveIssuer(secret as string)) : undefined;
-  const client = (token: () => Promise<string>) => httpDriveClient({ url: url as string, token });
+  const client = (token: Parameters<typeof httpDriveClient>[0]["token"]) =>
+    httpDriveClient({ url: url as string, token });
   let admin: DriveClient;
   beforeAll(() => {
-    admin = client(async () => (tokens as DriveTokens).admin());
+    admin = client((o) => (tokens as DriveTokens).admin(o));
   });
   const as = (id: string) => client(async () => (tokens as DriveTokens).workload(id, 0));
   const status = (p: Promise<unknown>) =>
@@ -64,21 +66,30 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
       (e) => e.status as number,
     );
 
-  /** A project with one assigned agent, its folder made and holding `plan.md`. */
+  /** A project made by `ProjectService` with one assigned agent, its folder holding its README and `plan.md`. */
   async function setup(o: { reportsTo?: string } = {}) {
-    const folder = `int-${randomUUID().slice(0, 8)}`;
     const agent = randomUUID();
     await insertAgent(t.sql, { id: agent, handle: `pr-${agent.slice(0, 8)}`, ...o });
-    const [row] = await t.sql`insert into projects (name, name_key, folder)
-      values ('P', ${folder}, ${folder}) returning id`;
-    const projectId = row?.id as string;
-    await t.sql`insert into project_agents (project_id, agent_id) values (${projectId}, ${agent})`;
     const log = { warn: () => {}, error: () => {} };
     const acl = new AclSync({ db: t.db, drive: admin, log });
     await admin.setAcl(SHARED, []);
     await acl.syncAgent(agent);
-    await acl.attempt([{ kind: "project", projectId }]);
-    const path = projectFolder(folder);
+    const service = new ProjectService({
+      db: t.db,
+      acl,
+      drive: admin,
+      // The notes are the agent runtime's, which isn't here.
+      notes: { added: async () => {}, removed: async () => {}, changed: async () => {} },
+      log,
+    });
+    const creator = await seedTestUser(t.db, "or");
+    const { project, notAdded } = await service.create(
+      { kind: "human", ref: creator.ref, handle: "or" },
+      { name: `int-${randomUUID().slice(0, 8)}`, agentIds: [agent] },
+    );
+    expect(notAdded).toEqual([]);
+    const projectId = project.id;
+    const path = projectFolder(project.folder);
     await admin.write(`${path}/plan.md`, Buffer.from("plan"));
     const stored = async () =>
       (await t.sql`select folder_id as id from projects where id = ${projectId}`)[0]?.id as string;
@@ -97,9 +108,15 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
   }
 
   /** Writes a start's files for the agent, as its runner's start does. */
-  const start = (acl: AclSync, agent: string, harness: "claude" | "codex" | "antigravity") =>
+  const start = (
+    acl: AclSync,
+    agent: string,
+    harness: "claude" | "codex" | "antigravity",
+    aclDrive = admin,
+  ) =>
     new DrivePrepare({
       drive: admin,
+      aclDrive,
       library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
       harnesses: createHarnessRegistry([
         createClaudeAdapter({
@@ -111,7 +128,10 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
         createAgyAdapter({ bins: { host: "agy", docker: "agy" } }),
       ]),
       generatedAcl: (id) => acl.generatedAcl(id),
+      rewriteAcl: (agentId) => void acl.attempt([{ kind: "agent", agentId }]),
+      onUnansweredAcl: (agentId) => void acl.rewriteUnanswered(agentId),
       hasSharedFolder: (at) => acl.hasSharedFolder(at),
+      listReachedShared: (agentId, id) => acl.listReachedShared(agentId, id),
     }).prepare(input(testRef(agent), { ownerId: agent, harness }));
 
   test("an assigned agent can put nothing directly in /shared, and its project's folder stays there", async () => {
@@ -143,7 +163,11 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
 
       expect((await admin.find([id])).get(id)?.path).toBe(path);
       expect((await admin.list(path)).map((e) => e.path)).toContain(guardOf(path));
-      expect((await mine.list(path)).map((e) => e.name).sort()).toEqual(["plan.md", "work.md"]);
+      expect((await mine.list(path)).map((e) => e.name).sort()).toEqual([
+        "README.md",
+        "plan.md",
+        "work.md",
+      ]);
       expect(await admin.stat(free)).toBeUndefined();
       expect(await admin.stat(`${free}.md`)).toBeUndefined();
       expect((await admin.read(`${own}/a.md`))?.body.toString()).toBe("a");
@@ -237,6 +261,57 @@ describe.skipIf(!enabled)("projects against mindmount", () => {
           expect(await res.json(), f).toMatchObject({ explicit: false });
         }
       } finally {
+        await clean();
+      }
+    },
+  );
+
+  test.each(["a sync", "a start"])(
+    "a generated file's list that %s wrote in a project's folder among the agent's files is removed: the folder is put back, and the file there has its folder's access again",
+    async (by) => {
+      const { acl: whole, agent, path, clean } = await setup();
+      const rules = `${codexHomeFolder(testRef(agent))}/rules`;
+      const theirs = `${path}/sub/brownie.rules`;
+      const among = `${agentFolder(testRef(agent))}/theirs`;
+      let landed: string | undefined;
+      const drive: DriveClient = {
+        ...admin,
+        within(folders) {
+          const own = admin.within(folders);
+          return {
+            ...own,
+            async setAcl(at, entries) {
+              if (at !== `${rules}/brownie.rules`) return own.setAcl(at, entries);
+              await admin.move(path, among);
+              await admin.removeFolder(rules);
+              await admin.link(rules, `${among}/sub`);
+              const out = await own.setAcl(at, entries);
+              landed = (await admin.find([out.id])).get(out.id)?.path;
+              // The agent has the project `rw`; the list makes it `r` for this one file.
+              const file = `${among}/sub/brownie.rules`;
+              await soon(() => status(as(agent).write(file, Buffer.from("x")))).toBe(403);
+              return out;
+            },
+          };
+        },
+      };
+      const acl = new AclSync({ db: t.db, drive, log: { warn: () => {}, error: () => {} } });
+      try {
+        await start(whole, agent, "codex");
+        await admin.write(theirs, Buffer.from("theirs"));
+        if (by === "a sync") await acl.syncAgent(agent);
+        else
+          await expect(start(acl, agent, "codex", drive)).rejects.toThrow(
+            ".codex-home/rules isn't a folder. Delete it and start again.",
+          );
+        // The folder is put back in a job of its own.
+        await acl.attempt([]);
+        await acl.attempt([]);
+        expect(landed).toBe(`${among}/sub/brownie.rules`);
+        await soon(reads(agent, theirs)).toBe("theirs");
+        await soon(() => status(as(agent).write(theirs, Buffer.from("more")))).toBe(200);
+      } finally {
+        acl.stop();
         await clean();
       }
     },
@@ -424,7 +499,7 @@ describe.skipIf(!enabled)("who can open a project, against mindmount", () => {
     const t = await createTestDb();
     const tokens = new DriveTokens(driveIssuer(secret as string));
     const root = `/int-${randomUUID().slice(0, 8)}`;
-    const real = httpDriveClient({ url: url as string, token: () => tokens.admin() });
+    const real = httpDriveClient({ url: url as string, token: (o) => tokens.admin(o) });
     const drive = driveInFolder(real, root);
     const agent = async (kind: "persistent" | "ephemeral" | "session", reportsTo?: string) => {
       const id = randomUUID();
@@ -435,7 +510,8 @@ describe.skipIf(!enabled)("who can open a project, against mindmount", () => {
     const a = await agent("persistent", manager);
     const spawned = await agent("ephemeral", a);
     const bySession = await agent("ephemeral", await agent("session", a));
-    const chief = await agent("persistent", (await seedTestUser(t.db, "chief-owner")).id);
+    const chiefOwner = (await seedTestUser(t.db, "chief-owner")).id;
+    const chief = await agent("persistent", chiefOwner);
     await t.sql`update agents set chief_of_staff = true where id = ${chief}`;
     const chiefSpawned = await agent("ephemeral", chief);
     const chiefCreated = await agent("persistent", chief);
@@ -473,6 +549,12 @@ describe.skipIf(!enabled)("who can open a project, against mindmount", () => {
       )
         .map((e) => e.name)
         .sort();
+    /** Reads files with one token of the agent, signed now, as a running mount does. */
+    const reader = (id: string) => {
+      const token = tokens.workload(id, 0);
+      const client = httpDriveClient({ url: url as string, token: async () => token });
+      return async (file: string) => (await client.read(`${root}${file}`))?.body.toString();
+    };
     /** What the agent gets for a project's folder and a file in it, by their exact paths. */
     const tries = async (id: string, folder: string, generation = 0): Promise<Answers> => {
       const token = tokens.workload(id, generation);
@@ -500,8 +582,10 @@ describe.skipIf(!enabled)("who can open a project, against mindmount", () => {
       drive,
       acl,
       p,
+      chiefOwner,
       agents: { manager, a, spawned, bySession, chief, chiefSpawned, chiefCreated, unassigned },
       names,
+      reader,
       tries,
       async close() {
         acl.stop();
@@ -564,6 +648,33 @@ describe.skipIf(!enabled)("who can open a project, against mindmount", () => {
     // Every list written again from the database changes nothing.
     await w.acl.attempt([{ kind: "shared" }]);
     for (const id of [a, spawned, bySession]) await opens(w, id, []);
+  });
+
+  test("a disabled person's Chief of Staff and its spawned agent read no project and not their own folder with the tokens they have, and do again once the person is enabled", async () => {
+    const { chief, chiefSpawned, chiefCreated, a } = w.agents;
+    const own = (id: string) => `${agentFolder(testRef(id))}/notes.md`;
+    const files = (id: string) => [`${projectFolder("p")}/plan.md`, `${EVERYONE}/plan.md`, own(id)];
+    const ids = [chief, chiefSpawned];
+    for (const id of [...ids, chiefCreated]) await w.drive.write(own(id), Buffer.from("notes"));
+    // One token each, signed before: it is never replaced.
+    const readers = new Map<string, ReturnType<World["reader"]>>(
+      [...ids, chiefCreated].map((id) => [id, w.reader(id)]),
+    );
+    const read = (id: string) => Promise.all(files(id).map((f) => readers.get(id)?.(f)));
+    const setDisabled = async (disabled: boolean) => {
+      await w.t
+        .sql`update users set disabled_at = ${disabled ? new Date().toISOString() : null} where id = ${w.chiefOwner}`;
+      await w.acl.attempt(orgChangeJobs(chief, { reports: true, shared: true }));
+    };
+    for (const id of ids) await soon(() => read(id)).toEqual(["plan", "plan", "notes"]);
+
+    await setDisabled(true);
+    for (const id of ids) await soon(() => read(id)).toEqual([undefined, undefined, undefined]);
+    expect(await read(chiefCreated)).toEqual([undefined, "plan", "notes"]);
+    await opens(w, a, ["p"]);
+
+    await setDisabled(false);
+    for (const id of ids) await soon(() => read(id)).toEqual(["plan", "plan", "notes"]);
   });
 
   test("after a move to another runner, the new generation's token opens the project and the old one opens nothing", async () => {

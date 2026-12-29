@@ -176,10 +176,14 @@ async function setup(
   const library = hostOnlyLibrary(hs, [], driveOfHome(home));
   const prepare = new DrivePrepare({
     drive: driveOfHome(home),
+    aclDrive: driveOfHome(home),
     library,
     harnesses: testHarnesses(new FakeDriver()),
     generatedAcl: async () => [],
+    rewriteAcl: () => {},
+    onUnansweredAcl: () => {},
     hasSharedFolder: async () => false,
+    listReachedShared: async () => false,
   });
   // What a create leaves behind: the agent's config files and an empty workspace.
   const configs = testConfigStore(t.db, home, lock);

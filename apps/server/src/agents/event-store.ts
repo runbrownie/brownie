@@ -624,7 +624,7 @@ export class EventStore {
    * fact wakes unless it is one of the passive facts (denied, turn_failed, recovered), which ride along instead.
    */
   private deliverableWhere() {
-    return sql`(${messages.kind} in ('message', 'task_assigned', 'task_comment', 'task_update', 'scheduled') or (${messages.kind} = 'system' and ${messages.notice} not in ('crons_stopped', 'config_changed', 'report_config_changed', 'viewport_tasks_stopped', 'browser_tool_missing', 'browser_unsupported', 'browser_start_failed', 'mcp_left_out', 'home_scrubbed', 'handoff_expired', 'docker_inside_unavailable', 'image_updated', 'denied', 'turn_failed', 'recovered')))`;
+    return sql`(${messages.kind} in ('message', 'task_assigned', 'task_comment', 'task_update', 'scheduled') or (${messages.kind} = 'system' and ${messages.notice} not in ('crons_stopped', 'config_changed', 'report_config_changed', 'viewport_tasks_stopped', 'browser_tool_missing', 'browser_unsupported', 'browser_start_failed', 'mcp_left_out', 'home_scrubbed', 'handoff_expired', 'docker_inside_unavailable', 'image_updated', 'project_changed', 'denied', 'turn_failed', 'recovered')))`;
   }
   /**
    * Boot (S9 §5): at boot no runtime is loaded, so a pending row's write mark (`delivered_event_seq`, set when a batch
@@ -1636,6 +1636,7 @@ export class EventStore {
    * so a second one before the first is delivered keeps the first's pause window, skips and note; likewise each failed
    * Stop and take over's (§5.2), whose row bounds what a later boot lists, so its stopped tasks and skips must reach the
    * agent. Rows are read in `createdAt` order, so two of them reach the agent in the order they happened.
+   * So does `project_changed` (projects spec §5): added and then removed are both told.
    */
   createNotice(
     m: NoticeInput & { notice: Exclude<NoticeType, ConfigNoticeType> },
@@ -1643,7 +1644,11 @@ export class EventStore {
   ): Promise<MessageRow>;
   createNotice(m: NoticeInput, o?: NoticeOptions): Promise<MessageRow | DroppedNotice>;
   async createNotice(m: NoticeInput, o: NoticeOptions = {}): Promise<MessageRow | DroppedNotice> {
-    if (m.notice === "viewport_handback" || m.notice === "viewport_tasks_stopped")
+    if (
+      m.notice === "viewport_handback" ||
+      m.notice === "viewport_tasks_stopped" ||
+      m.notice === "project_changed"
+    )
       return this.insertNotice(m, this.db);
     const inFlightIds = o.inFlightIds ?? [];
     const pendingOne = and(

@@ -39,10 +39,14 @@ const harnesses = createHarnessRegistry([
 const prepare = () =>
   new DrivePrepare({
     drive,
+    aclDrive: drive,
     library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
     harnesses,
     generatedAcl: async () => [],
+    rewriteAcl: () => {},
+    onUnansweredAcl: () => {},
     hasSharedFolder: async () => false,
+    listReachedShared: async () => false,
     log: { info: (o, msg) => void logged.push({ o, msg }), warn() {} },
     onSignInLost: async (_kind, accountKey, etag) => void lost.push([accountKey, etag]),
   });
@@ -72,6 +76,7 @@ const input = (credential: PrepareInput["credential"]): PrepareInput => ({
   peers: [],
   reports: [],
   humans: [],
+  shared: { everyone: "/home/agent/brownie/shared/everyone", projects: [], all: false },
   mcpUrl: "http://relay/mcp",
   kind: "persistent",
   spawner: null,

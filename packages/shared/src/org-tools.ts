@@ -306,3 +306,30 @@ export const renameSecretToolSchema = z.strictObject({
 export const deleteSecretToolSchema = z.strictObject({
   key: z.string().trim().min(1).max(80).describe("The secret's key, from list_org_resources"),
 });
+
+/** Projects spec §5. Names and descriptions stay loose strings: `ProjectService` judges them. */
+const projectArg = z.string().trim().min(1).max(200).describe("The project's name");
+const projectNameArg = z.string().describe("The project's name, up to 40 characters");
+const projectDescriptionArg = z
+  .string()
+  .describe("What the project is about, up to 300 characters");
+const projectAgentsArg = z.array(principalRef).max(100);
+
+export const createProjectToolSchema = z.strictObject({
+  name: projectNameArg,
+  description: projectDescriptionArg.optional(),
+  agents: projectAgentsArg.optional().describe("Agents to assign: mentions, refs or @handles"),
+});
+export const updateProjectToolSchema = z.strictObject({
+  project: projectArg,
+  name: projectNameArg.optional(),
+  description: projectDescriptionArg.optional(),
+});
+export const addToProjectToolSchema = z.strictObject({
+  project: projectArg,
+  agents: projectAgentsArg.min(1).describe("Agents to assign: mentions, refs or @handles"),
+});
+export const removeFromProjectToolSchema = z.strictObject({
+  project: projectArg,
+  agent: principalRef,
+});

@@ -492,3 +492,40 @@ test("a waking fact delivered mid-turn reaches the running turn's batch", async 
   expect(driver.starts).toHaveLength(1);
   expect(driver.last.sent.flat().map((m) => m.body)).toContain("errored body");
 });
+
+// ---------- Notes about projects (projects spec §5): passive, one row per change ----------
+
+const projectNote = (body: string) =>
+  store.createNotice({ toAgentId: id, notice: "project_changed", body });
+
+test("notes about projects never wake a sleeping agent, now or at boot, and both go with its next message in order", async () => {
+  const first = await projectNote("added");
+  await rt.adoptNotice(first.id);
+  const second = await projectNote("removed");
+  await rt.adoptNotice(second.id);
+  await rt.settled();
+  expect(driver.starts).toHaveLength(0);
+  expect(rt.hasDeliverable()).toBe(false);
+  expect((await store.bootWakes()).map((w) => w.id)).not.toContain(id);
+
+  await send("hello");
+  driver.last.emit(ev.turn());
+  await rt.settled();
+  expect((driver.last.sent[0] ?? []).map((m) => m.body)).toEqual(["added", "removed", "hello"]);
+});
+
+test("a note's mention of another person's Chief of Staff reads as its owner's label", async () => {
+  const [owner, chief] = [`owner${n}`, `cos${n}`];
+  await t.sql.unsafe(principalSql(owner, "human", owner));
+  await t.sql`insert into users (id, name, email) values (${owner}, 'Dana', ${`${owner}@x.io`})`;
+  await insertAgent(t.sql, { id: chief, handle: chief, reportsTo: owner });
+  await t.sql`update agents set chief_of_staff = true where id = ${chief}`;
+  await rt.adoptNotice((await projectNote(`Added by <@${testRef(chief)}>.`)).id);
+
+  await send("hello");
+  driver.last.emit(ev.turn());
+  await rt.settled();
+
+  const body = (driver.last.sent[0] ?? [])[0]?.body;
+  expect(body).toBe("Added by Dana's Chief of Staff.");
+});

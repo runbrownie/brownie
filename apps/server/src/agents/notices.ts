@@ -10,6 +10,8 @@ import {
 import { agentBrowserNotice } from "../browser/agent-browser-check.ts";
 import type { BrowserStartProblem } from "../browser/manager.ts";
 import type { AgyCustomizationKind } from "../harnesses/types.ts";
+import { inline } from "../messaging/inline.ts";
+import { quoteDescription } from "../workspace/instructions.ts";
 
 /** The fixed texts of every `@brownie` system message (spec §9.5). Every claim is literally true. */
 export type NoticeType =
@@ -52,6 +54,8 @@ export type NoticeType =
   | "reminder"
   // B3 §8.2: a restored session's first input, with how long it was archived.
   | "session_restored"
+  // Projects spec §5: passive; one row per change to the reader's own project.
+  | "project_changed"
   // B3 §8.1: a session ended after 24 hours idle, told to its parent. It wakes the parent like a message.
   | "session_idle_archived";
 
@@ -180,8 +184,68 @@ function handbackNote(note: string | undefined): string | undefined {
 const REMINDER_TAIL =
   " If someone needs to know, tell them now with `send_message`: your manager, or whoever is waiting. If nothing is worth telling, end your turn without writing anything.";
 
+/** "You", or for a session and a spawned agent the agent whose projects they share (projects spec §5). */
+const projectAgent = (via: string | undefined) =>
+  via ? `${via}, whose projects you share, was` : "You were";
+
 /** The `by` of a notice is the requester's mention (`<@ref>`) or `@brownie` / `@scheduler`, written as the caller holds it. */
 export const notices = {
+  /**
+   * Projects spec §5: passive. `folder` is the project's folder as the reader's runner shows it; `via`, set for a session
+   * and a spawned agent, is the mention of the agent that was added. The description is quoted: information only.
+   */
+  projectAdded(i: {
+    via?: string;
+    name: string;
+    by: string;
+    folder: string;
+    description: string;
+  }): string {
+    return [
+      `${projectAgent(i.via)} added to the project ${inline(i.name)} by ${i.by}.`,
+      `Its folder is ${i.folder}/.`,
+      ...(i.description ? [quoteDescription(i.description, 300)] : []),
+      "Put that project's files there.",
+    ].join(" ");
+  },
+  /** As `projectAdded`. `host`: a Host runner, where "can't" wouldn't be true. */
+  projectRemoved(i: {
+    via?: string;
+    name: string;
+    by: string;
+    folder: string;
+    host: boolean;
+  }): string {
+    return [
+      `${projectAgent(i.via)} removed from the project ${inline(i.name)} by ${i.by}.`,
+      i.host ? `Don't open ${i.folder}/ any more.` : `You can't read or write ${i.folder}/ now.`,
+      "What you wrote there stays.",
+    ].join(" ");
+  },
+  /** As `projectAdded`: a new name, a new description, or both in one note. `name` is the one it had. */
+  projectChanged(i: {
+    name: string;
+    folder: string;
+    newName?: string;
+    newDescription?: string;
+  }): string {
+    const name = inline(i.newName ?? i.name);
+    return [
+      ...(i.newName === undefined
+        ? []
+        : [
+            `The project ${inline(i.name)} is now called ${name}.`,
+            `Its folder is still ${i.folder}/.`,
+          ]),
+      ...(i.newDescription === undefined
+        ? []
+        : [
+            i.newDescription
+              ? `The project ${name} has a new description: ${quoteDescription(i.newDescription, 300)}`
+              : `The project ${name} no longer has a description.`,
+          ]),
+    ].join(" ");
+  },
   /** Browser spec §6.1 (T19): passive; a local agent's host has no agent-browser, or another version. */
   browserToolMissing: agentBrowserNotice,
   /** Browser spec §10: passive; a browser start failed on the agent's proxy password (refused, or its secret missing). */

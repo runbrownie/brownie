@@ -631,12 +631,16 @@ test("a start refused in a google account's folder marks nothing and tells nobod
   const start = (accountKey: string) =>
     new DrivePrepare({
       drive: appDrive,
+      aclDrive: appDrive,
       library: { resolveSkill: async () => ({ ok: false, reason: "not_added" }) },
       harnesses: createHarnessRegistry([
         createAgyAdapter({ bins: { host: "agy", docker: "agy" } }),
       ]),
       generatedAcl: async () => [],
+      rewriteAcl: () => {},
+      onUnansweredAcl: () => {},
       hasSharedFolder: async () => false,
+      listReachedShared: async () => false,
       onSignInLost: (kind, key, etag) => h.app.signInLost.raise(kind, key, { etag }),
     }).prepare({
       ownerId: "o1",

@@ -72,7 +72,7 @@ let failed = false;
 describe.skipIf(!enabled)("a Docker agent's last saves when it is archived", () => {
   beforeAll(async () => {
     tokens = new DriveTokens(driveIssuer(secret as string));
-    admin = httpDriveClient({ url: url as string, token: () => tokens.admin() });
+    admin = httpDriveClient({ url: url as string, token: (o) => tokens.admin(o) });
     drive = driveInFolder(admin, ROOT);
     socketDir = mkdtempSync(path.join(tmpdir(), "bwn-int-drive-"));
     socket = await startDriveSocket({

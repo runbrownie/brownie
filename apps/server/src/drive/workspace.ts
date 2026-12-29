@@ -3,7 +3,7 @@ import type { LibraryIndex } from "../library/library-index.ts";
 import type { KeyedMutex } from "../workspace/lock.ts";
 import type { DriveClient } from "./client.ts";
 import { DriveFs } from "./drive-fs.ts";
-import { agentFolder, claudeConfigFolder, codexHomeFolder } from "./layout.ts";
+import { agentFolder, agyHomeFolder, claudeConfigFolder, codexHomeFolder } from "./layout.ts";
 import { resolveSkills } from "./prepare.ts";
 
 /** An agent's workspace: its folder on the drive (`/agents/<ref>`), and the lock every change to it takes. */
@@ -49,8 +49,8 @@ export class Workspace {
 
   /**
    * B3 §8.5: a deleted session's own files: its config folders in its owner's drive folder, through a `DriveFs`
-   * (Claude's holds its snapshot, Codex's its copied rollout; a link inside, such as the shared memory link, is removed
-   * as a link, never followed). Nothing else of the workspace. Callers hold `lock.run(ownerRef)`.
+   * (Claude's holds its snapshot, Codex's its copied rollout, Antigravity's its agy home; a link inside, such as the
+   * shared memory link, is removed as a link, never followed). Nothing else of the workspace. Callers hold `lock.run(ownerRef)`.
    */
   async removeSessionFiles(ownerRef: string, sessionRef: string): Promise<void> {
     const root = agentFolder(ownerRef);
@@ -58,6 +58,7 @@ export class Workspace {
     for (const folder of [
       claudeConfigFolder(ownerRef, sessionRef),
       codexHomeFolder(ownerRef, sessionRef),
+      agyHomeFolder(ownerRef, sessionRef),
     ])
       await fs.removeTree(path.posix.relative(root, folder));
   }

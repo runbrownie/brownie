@@ -7,7 +7,13 @@ export const PROJECT_NAME_MAX = 40;
 /** A part of a path holds 255 bytes on the drive and on Linux; this leaves room for a suffix. */
 export const PROJECT_FOLDER_MAX_BYTES = 200;
 
-export type ProjectNameProblem = "empty" | "long" | "invisible" | "no_letters" | "everyone";
+export type ProjectNameProblem =
+  | "empty"
+  | "long"
+  | "invisible"
+  | "unlistable"
+  | "no_letters"
+  | "everyone";
 
 const IGNORABLE = /\p{Default_Ignorable_Code_Point}/gu;
 /** Persian, Indic and emoji text need the joiners, and emoji the variation selectors. */
@@ -15,9 +21,12 @@ const ALLOWED_INVISIBLE = /\u200c|\u200d|\ufe0e|\ufe0f/g;
 /** U+2800, the empty Braille cell, is a symbol to Unicode, but it looks like a space. */
 const INVISIBLE = /[\u2800\p{Cc}\p{Cf}\p{Co}\p{Cs}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u;
 
-/** The name as it is stored: NFC, trimmed. */
+/** Unicode's white space, not `\s` or `trim`, which also have U+FEFF: that one is invisible, and refused. */
+const WHITE_SPACE = /\p{White_Space}+/gu;
+
+/** The name as it is stored: NFC, any run of white space one ordinary space, trimmed. Every rule reads this form. */
 export function cleanProjectName(raw: string): string {
-  return raw.normalize("NFC").trim();
+  return raw.normalize("NFC").replace(WHITE_SPACE, " ").replace(/^ | $/g, "");
 }
 
 /** The comparison form: two names with the same key are one name. */
@@ -36,6 +45,9 @@ export function projectNameProblem(raw: string): ProjectNameProblem | undefined 
   if (name === "") return "empty";
   if ([...name].length > PROJECT_NAME_MAX) return "long";
   if (INVISIBLE.test(name.replace(ALLOWED_INVISIBLE, ""))) return "invisible";
+  // Agents pass back the name they were given, so it must survive the server's cleaning (`inline`). Its white space
+  // already does, so that leaves the angle brackets.
+  if (/[<>]/.test(name)) return "unlistable";
   const key = projectNameKey(name);
   if (!/[\p{L}\p{N}]/u.test(key)) return "no_letters";
   // "Everyone!" is another name, but it would get Everyone's folder.
@@ -84,8 +96,11 @@ export function projectFolderOf(raw: string, n = 1): string {
   return n > 1 ? `${folder}-${n}` : folder;
 }
 
-/** Whether what a person typed to confirm is the name: letter case and spaces count, invisible characters don't. */
+/**
+ * Whether what a person typed to confirm is the name: letter case counts, invisible characters and the kind and number
+ * of spaces don't.
+ */
 export function typedNameMatches(typed: string, name: string): boolean {
-  const form = (text: string) => text.replace(IGNORABLE, "").normalize("NFC").trim();
+  const form = (text: string) => cleanProjectName(text.replace(IGNORABLE, ""));
   return form(typed) === form(name);
 }

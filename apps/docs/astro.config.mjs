@@ -59,6 +59,7 @@ export default defineConfig({
             "form-requests",
             "spawning",
             "sessions",
+            "projects",
             "profiles",
             "kits",
             "tasks",

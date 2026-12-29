@@ -156,10 +156,14 @@ async function setup(o: {
   const library = hostOnlyLibrary(hs);
   const prepare = new DrivePrepare({
     drive: driveOfHome(home),
+    aclDrive: driveOfHome(home),
     library,
     harnesses: testHarnesses(new FakeDriver()),
     generatedAcl: async () => [],
+    rewriteAcl: () => {},
+    onUnansweredAcl: () => {},
     hasSharedFolder: async () => false,
+    listReachedShared: async () => false,
   });
   const configs = testConfigStore(t.db, home, lock);
   await configs.create(

@@ -5,6 +5,7 @@ import type { ServerMessage, UserAdminItem } from "@brownie/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import WebSocket from "ws";
+import { EVERYONE } from "../drive/layout.ts";
 import { principalsByHandles } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { makeTestApp, signUp, TEST_ORIGIN } from "../test/helpers.ts";
@@ -520,6 +521,19 @@ describe("a disabled owner's Chief of Staff", () => {
       expect(published).toHaveBeenCalledWith({ type: "users_changed" });
     },
   );
+
+  test("disabling an owner takes its Chief of Staff off the drive's lists, and enabling puts it back", async () => {
+    const listed = () =>
+      (c.drive.acl(EVERYONE) ?? []).some((e) => e.principal.startsWith(`user:${chiefId}.`));
+    expect((await post(admin, `/api/users/${owner.user.id}/enable`)).statusCode).toBe(204);
+    await until(listed);
+
+    expect((await post(admin, `/api/users/${owner.user.id}/disable`)).statusCode).toBe(200);
+    await until(() => !listed());
+
+    expect((await post(admin, `/api/users/${owner.user.id}/enable`)).statusCode).toBe(204);
+    await until(listed);
+  });
 
   test("another agent that reports to the owner still blocks the disable, and the Chief of Staff isn't named", async () => {
     await c.seedAgent({ handle: "ada", reportsTo: owner.user.id });

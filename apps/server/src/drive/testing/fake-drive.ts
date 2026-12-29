@@ -334,6 +334,17 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
       acls.set(p, entries);
       return { id: identify(p) };
     },
+    // As the real drive: a folder that was only made for its list is a folder nobody made again.
+    async removeAcl(path) {
+      checkName(path);
+      const p = followed(at(path));
+      if (!acls.delete(p)) return false;
+      if (!files.has(p) && !anchors.has(p)) {
+        ids.delete(p);
+        dirs.delete(p);
+      }
+      return true;
+    },
     // As the real drive: on a link it goes to what that links to, and a file has none.
     async setAnchor(path, h) {
       checkName(path);
@@ -403,6 +414,7 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
     link: 0,
     unlink: 0,
     setAcl: 0,
+    removeAcl: 0,
     setAnchor: 0,
     restore: 0,
   } as const;
@@ -509,6 +521,10 @@ export function createFakeDrive(o: { timeoutMs?: number } = {}): DriveClient & {
       async setAcl(p, entries) {
         check(p);
         return drive.setAcl(p, entries);
+      },
+      async removeAcl(p) {
+        check(p);
+        return drive.removeAcl(p);
       },
       async setAnchor(p, h) {
         check(p);
