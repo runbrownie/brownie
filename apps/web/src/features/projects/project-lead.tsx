@@ -15,7 +15,7 @@ export function LeadRow({
   rowRef,
   children,
 }: {
-  rowRef: Ref<HTMLDivElement>;
+  rowRef?: Ref<HTMLDivElement>;
   children: ReactNode;
 }) {
   return (
@@ -38,6 +38,8 @@ export function ProjectLead({
   description,
   agents,
   detailsOpen,
+  status,
+  agentsRef,
   onAddDescription,
   onShowAgents,
 }: {
@@ -45,6 +47,9 @@ export function ProjectLead({
   agents: number;
   /** The Project details panel, which the count opens. */
   detailsOpen: boolean;
+  /** What is happening to the project: it takes the description's place, on a narrow row too. */
+  status?: ReactNode;
+  agentsRef?: Ref<HTMLButtonElement>;
   onAddDescription(from: HTMLElement): void;
   onShowAgents(from: HTMLElement): void;
 }) {
@@ -53,7 +58,11 @@ export function ProjectLead({
   const text = visibleControls(description);
   return (
     <LeadRow rowRef={row}>
+      <span role="status" className={status ? "min-w-0 flex-1" : "sr-only"}>
+        {status}
+      </span>
       {!narrow &&
+        !status &&
         (text ? (
           <bdi title={text} className="min-w-0 flex-1 truncate">
             {text}
@@ -64,6 +73,7 @@ export function ProjectLead({
           </Button>
         ))}
       <Button
+        ref={agentsRef}
         variant="ghost"
         size="sm"
         className="ml-auto shrink-0"

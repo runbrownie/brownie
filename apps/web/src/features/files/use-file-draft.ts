@@ -4,8 +4,17 @@ import { createElement, type ReactNode, useCallback, useEffect, useRef, useState
 import type { SaveBarOutcome } from "@/components/save-bar";
 import { Button } from "@/components/ui/button";
 import { openFileQuery } from "@/features/files/api";
-import { filesUnavailable, RefusedChange } from "@/features/files/files-unavailable";
-import { WORKSPACE_GONE } from "@/features/files/messages";
+import {
+  filesUnavailable,
+  lookAgain,
+  projectClosed,
+  RefusedChange,
+} from "@/features/files/files-unavailable";
+import {
+  PROJECT_WAS_ARCHIVED,
+  PROJECT_WAS_DELETED,
+  WORKSPACE_GONE,
+} from "@/features/files/messages";
 import type { EditableRoot } from "@/features/files/root";
 
 type Draft = { content: string; saved: string; baseHash: string | null };
@@ -19,7 +28,7 @@ type Status =
   | { kind: "saved" }
   | { kind: "discarded" }
   | { kind: "reloaded" }
-  /** `away`: the files couldn't be shown then, so it says nothing once they are back. */
+  /** `away`: the files couldn't be shown or changed then, so it says nothing once they can. */
   | { kind: "error"; text: ReactNode; away?: boolean };
 
 type State = {
@@ -45,7 +54,11 @@ const SLOW_MS = 10_000;
 
 /** What the save bar says of a save or a reload that failed. */
 const failureLine = (what: string, e: unknown): ReactNode => {
-  const refused = filesUnavailable(e);
+  if (e instanceof ApiError && e.code === "project_archived")
+    return `${what} ${PROJECT_WAS_ARCHIVED}`;
+  if (e instanceof ApiError && e.code === "project_not_found")
+    return `${what} ${PROJECT_WAS_DELETED}`;
+  const refused = filesUnavailable(e) ?? projectClosed(e);
   if (refused) return createElement(RefusedChange, { what, error: refused });
   return e instanceof Error ? e.message : what;
 };
@@ -56,7 +69,7 @@ export function useFileDraft(
   root: EditableRoot,
   path: string,
   file: { content: string; hash: string } | undefined,
-  /** The page finds that none of the root's files can be shown. */
+  /** None of the root's files can be shown, or none can be changed. */
   away: boolean,
 ) {
   const qc = useQueryClient();
@@ -77,8 +90,11 @@ export function useFileDraft(
     lineLeft: false,
   });
   const [kept, setS] = useState<State>(() => seed(0));
+  // A text without edits isn't kept while the files are away and the page has let go of it.
+  const dropped =
+    away && file === undefined && kept.seeded && kept.draft.content === kept.draft.saved;
   // Another path, or the first text of this one: the state starts from it.
-  const restart = kept.path !== path || (!kept.seeded && file !== undefined);
+  const restart = kept.path !== path || dropped || (!kept.seeded && file !== undefined);
   const s = restart ? seed(kept.generation + 1) : kept;
   if (restart) setS(s);
   // The latest state, for handlers that run after a request. Written in render (not in an effect) on purpose:
@@ -102,7 +118,7 @@ export function useFileDraft(
     setS(next);
   };
 
-  // Once the files are back, a save that was refused for that reason is just unsaved again.
+  // Once the files are back, or the project is restored, a save that was refused for that reason is just unsaved again.
   const wasAway = useRef(away);
   useEffect(() => {
     const back = wasAway.current && !away;
@@ -161,7 +177,7 @@ export function useFileDraft(
       void qc.invalidateQueries({ queryKey: [...root.key, "list"] });
     } catch (e) {
       if (latest.current.generation !== generation) return;
-      if (e instanceof ApiError && e.status === 409 && !filesUnavailable(e)) {
+      if (e instanceof ApiError && e.status === 409 && !filesUnavailable(e) && !projectClosed(e)) {
         const h = e.body.currentHash;
         set({
           conflict: {
@@ -175,10 +191,9 @@ export function useFileDraft(
         // The disk check now finds it too: the page shows its line.
         void qc.invalidateQueries({ queryKey: openFileQuery(root, path).queryKey });
       } else {
-        const off = filesUnavailable(e) !== undefined;
+        const off = (projectClosed(e) ?? filesUnavailable(e)) !== undefined;
         set({ status: { kind: "error", text: failureLine("Couldn't save.", e), away: off } });
-        // The page looks again, so it says so too.
-        if (off) void qc.invalidateQueries({ queryKey: openFileQuery(root, path).queryKey });
+        void lookAgain(qc, root, e, openFileQuery(root, path).queryKey);
       }
     }
   }

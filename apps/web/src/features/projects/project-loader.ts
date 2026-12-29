@@ -16,11 +16,12 @@ export async function loadProject(
   if (preload) return;
   import("@/components/code-editor/code-editor").catch(() => {});
   try {
-    const label =
-      id === EVERYONE_ID
-        ? EVERYONE_NAME
-        : (await queryClient.ensureQueryData(projectOptions(id))).name;
-    const root = projectRoot({ id, label });
+    // Not from a cache that a change has made stale: a delete may have started.
+    const project =
+      id === EVERYONE_ID ? undefined : await queryClient.fetchQuery(projectOptions(id));
+    // Its files are gone or going.
+    if (project?.deletion) return;
+    const root = projectRoot({ id, label: project?.name ?? EVERYONE_NAME });
     for (const ancestor of ancestorsOf(path)) {
       void queryClient.prefetchQuery(folderQuery(root, ancestor));
     }

@@ -461,6 +461,7 @@ const formItem = (
       resolvedAt: null,
       outcome: null,
       reason: null,
+      projectName: null,
       ...form,
     },
     ...itemOver,
@@ -518,6 +519,23 @@ describe("form request bursts", () => {
       ],
     });
     expect(b).toMatchObject({ key: `form:${refFor("dev")}`, title: "@dev", body });
+  });
+
+  test("a request to delete a project pushes what it asks for, without the project's name", () => {
+    const [b] = burstsOf({
+      chats: [],
+      items: [
+        formItem({
+          kind: "delete_project",
+          title: null,
+          fieldCount: 0,
+          secretFieldCount: 0,
+          projectName: "NAME-MARKER",
+        }),
+      ],
+    });
+    expect(b).toMatchObject({ title: "@dev", body: "Needs approval to delete a project" });
+    expect(JSON.stringify(b)).not.toContain("NAME-MARKER");
   });
 
   test("an access request and a form from one agent group as '2 requests'", () => {

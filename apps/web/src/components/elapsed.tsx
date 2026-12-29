@@ -6,13 +6,15 @@ import { useDocumentVisible } from "@/hooks/use-document-visible";
  *  at once when it returns (or `since` changes), never as a second render on mount. Its own state, so
  *  nothing else re-renders per tick. An unparseable `since` renders nothing (never "NaNs"). With
  *  `hideUnderMs` it renders nothing until that much time has passed, and its first tick is at that point
- *  (a row that has just started shows no clock). */
+ *  (a row that has just started shows no clock). `before` is what parts it from the words it follows. */
 export const Elapsed = memo(function Elapsed({
   since,
   hideUnderMs = 0,
+  before,
 }: {
   since: string;
   hideUnderMs?: number;
+  before?: string;
 }) {
   const visible = useDocumentVisible();
   const start = Date.parse(since);
@@ -41,5 +43,10 @@ export const Elapsed = memo(function Elapsed({
     return () => clearTimeout(timer);
   }, [visible, start, valid, hideUnderMs]);
   if (!valid || now - start < hideUnderMs) return null;
-  return <span className="shrink-0 tabular-nums">{formatDuration(now - start)}</span>;
+  return (
+    <span className="shrink-0 tabular-nums">
+      {before}
+      {formatDuration(now - start)}
+    </span>
+  );
 });

@@ -126,6 +126,7 @@ type FormInfo = {
   capability: "browser" | "docker" | null;
   outcome: "approved" | "already_on" | null;
   reason: string | null;
+  projectName: string | null;
   state: "open" | "answered" | "provided" | "declined" | "expired" | "withdrawn";
   title: string | null;
   fieldCount: number;
@@ -156,6 +157,7 @@ const formItem = (form: Partial<FormInfo> = {}, read = (form.state ?? "open") !=
     capability: null,
     outcome: null,
     reason: null,
+    projectName: null,
     state: "open",
     title: "Release setup",
     fieldCount: 3,

@@ -420,6 +420,8 @@ test.each([
 test.each([
   ["project_created", undefined, "Chief of Staff created project Brownie"],
   ["project_updated", undefined, "Chief of Staff updated project Brownie"],
+  ["project_archived", undefined, "Chief of Staff archived project Brownie"],
+  ["project_restored", undefined, "Chief of Staff restored project Brownie"],
   ["project_agents_added", ["dev"], "Chief of Staff added @dev to Brownie"],
   ["project_agents_removed", ["dev", "a"], "Chief of Staff removed @dev and @a from Brownie"],
   [

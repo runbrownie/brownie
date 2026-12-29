@@ -63,6 +63,8 @@ type ForceSource = { path: string; diagnostics: readonly Diag[] };
 
 type Gone = {
   when(error: unknown): boolean;
+  /** The page knows it already: no file is asked for. */
+  now?: boolean;
   render: ReactNode;
   /** The gone block carries its own way back: the lead (facts, a back link) isn't shown above it. */
   hideLead?: boolean;
@@ -71,6 +73,9 @@ type Gone = {
 /** What the editable pane holds: edits, or only the text that Discard or Reload replaced: `offered` while the save
  *  bar's line has its Undo, `undo` once that line has left. */
 type Held = "nothing" | "undo" | "offered" | "edits";
+
+/** Text that would be lost with its editor. */
+const holdsText = (held: Held) => held === "edits" || held === "offered";
 
 /** The editable pane tells the browser what it holds: a gone root doesn't replace that, and files that can't be shown
  *  don't replace edits or an Undo on offer. */
@@ -89,6 +94,7 @@ export function FileBrowser({
   treeFooter,
   emptyRoot,
   gone,
+  closed,
   forceSource,
   area,
   aside,
@@ -106,6 +112,9 @@ export function FileBrowser({
   emptyRoot?: ReactNode;
   /** Replaces the body when the root itself is gone (WorkspaceDeleted, SkillGone). */
   gone?: Gone;
+  /** Given while the root's files are being deleted: no file is asked for, and this is shown in place of the tree and
+   *  the files (null: nothing). Unsaved text stays in its editor. */
+  closed?: ReactNode;
   /** Read-only roots: a path shown as Source only, with diagnostics. */
   forceSource?: ForceSource;
   /** The box that holds the files and `aside`, and the page's side padding. */
@@ -114,12 +123,15 @@ export function FileBrowser({
   aside?: ReactNode;
 }) {
   const root = useFileRoot();
+  const shut = closed !== undefined || gone?.now === true;
   const file = useQuery({
     ...openFileQuery(root, path),
+    enabled: !shut,
     // Only while the page is visible: the query also runs whenever it becomes visible again.
     refetchInterval: (q) => (filesUnavailable(q.state.error) ? CHECK_AGAIN_MS : false),
   });
-  const unavailable = useUnavailable(path, file);
+  const unreachable = useUnavailable(path, file);
+  const unavailable = shut ? undefined : unreachable;
   const body = useRef<HTMLDivElement>(null);
   const drill = useDrill(body);
   useDrillFocus(body, path, drill);
@@ -127,8 +139,11 @@ export function FileBrowser({
   // The tree skeleton is for the first load only: after that the tree stays mounted, keeping its expanded folders.
   const [treeSeen, setTreeSeen] = useState(false);
   if (!treeSeen && !file.isPending) setTreeSeen(true);
-  const isGone = file.isError && gone?.when(file.error) === true && held === "nothing";
-  const blocked = unavailable !== undefined && held !== "edits" && held !== "offered";
+  const keepsText = holdsText(held);
+  const isGone = gone?.now
+    ? !keepsText
+    : file.isError && gone?.when(file.error) === true && held === "nothing";
+  const blocked = unavailable !== undefined && !keepsText;
   const folder = file.data?.view.kind === "folder" ? path : parentOf(path);
   return (
     <ChangesProvider folder={folder} openPath={path} canAdd={!unavailable}>
@@ -144,6 +159,11 @@ export function FileBrowser({
               {isGone && gone?.hideLead ? null : lead}
               {isGone ? (
                 gone?.render
+              ) : closed !== undefined && !keepsText ? (
+                <>
+                  <ChangesLeft folder={folder} />
+                  {closed}
+                </>
               ) : blocked ? (
                 <FilesUnavailable
                   error={unavailable}
@@ -155,6 +175,7 @@ export function FileBrowser({
               ) : (
                 <div className="flex min-h-0 flex-1 gap-4">
                   {!drill &&
+                    !shut &&
                     (!treeSeen ? (
                       <TreeSkeleton />
                     ) : (
@@ -174,6 +195,7 @@ export function FileBrowser({
                         overview={overview}
                         footer={treeFooter}
                         gone={gone}
+                        shut={shut}
                       />
                     ) : (
                       <ViewerPane
@@ -191,7 +213,7 @@ export function FileBrowser({
               )}
               <FilesBack
                 blocked={blocked}
-                back={!blocked && !isGone && !file.isPending}
+                back={!blocked && !isGone && !shut && !file.isPending}
                 answered={serverAnswered(file)}
                 path={path}
                 body={body}
@@ -314,18 +336,24 @@ function EditablePane({
   overview,
   footer,
   gone,
-}: PaneProps & { root: EditableRoot }) {
+  shut,
+}: PaneProps & { root: EditableRoot; shut: boolean }) {
   const [shown, setShown] = useState<Shown>();
   const view = file.data?.view;
   // What a link into Everyone opens is read-only: no draft starts from it.
   const linked = file.data?.readOnly === "link";
+  // Nor from an archived project's file.
+  const archived = root.readOnly === "archived";
   // The freshest text of this path: a draft seeded on a return to a path never starts from an older answer.
   const fresh =
-    file.data && !linked && view?.kind === "text" ? { path, file: file.data, view } : undefined;
+    file.data && !linked && !archived && view?.kind === "text"
+      ? { path, file: file.data, view }
+      : undefined;
   if (fresh && (shown?.path !== path || shown.view !== fresh.view)) setShown(fresh);
   const protectedFile = file.data?.readOnly === "credential";
   const text = protectedFile ? undefined : (fresh ?? (shown?.path === path ? shown : undefined));
-  const d = useFileDraft(root, path, text?.view, filesUnavailable(file.error) !== undefined);
+  const away = archived || filesUnavailable(file.error) !== undefined;
+  const d = useFileDraft(root, path, text?.view, away);
   const held: Held = d.dirty ? "edits" : d.offersUndo ? "offered" : d.hasUndo ? "undo" : "nothing";
   // Mirrored up by effect, not derived in FileBrowser: the draft hook needs root.save, so only this pane can call it.
   const setHeld = useContext(HeldDraftContext);
@@ -343,17 +371,30 @@ function EditablePane({
       gone={gone}
     />
   );
-  // Brownie rewrites a generated file: it is shown, never edited, and holds no draft. A file in Everyone is shown the
-  // same way; edits made before the path became a link stay in their editor.
+  const readOnly = archived && !holdsText(held);
+  // It is read-only until a restore, and the editor then starts from the disk's text.
+  if (readOnly && shown) setShown(undefined);
+  // Brownie rewrites a generated file: it is shown, never edited, and holds no draft. A file in Everyone and an
+  // archived project's are shown the same way; edits made before the path became a link, or before the archive, stay in
+  // their editor.
   if (
     file.data &&
-    (file.data.readOnly === "generated" || (linked && held === "nothing" && !file.isError)) &&
+    (file.data.readOnly === "generated" ||
+      (((linked && held === "nothing") || (readOnly && !protectedFile)) && !file.isError)) &&
     view?.kind === "text"
   ) {
     return <ReadOnlyTextFile path={path} file={file.data} view={view} drill={drill} />;
   }
-  return text ? (
-    <EditableTextFile path={path} text={text} query={file} d={d} drill={drill} fallback={rest} />
+  return text && !readOnly ? (
+    <EditableTextFile
+      path={path}
+      text={text}
+      query={file}
+      d={d}
+      drill={drill}
+      shut={shut}
+      fallback={rest}
+    />
   ) : (
     rest
   );

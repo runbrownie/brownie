@@ -5,7 +5,12 @@ import { createContext, type ReactNode, type RefObject, use, useRef, useState } 
 import { NETWORK_ERROR } from "@/components/composer/composer";
 import { notify } from "@/components/ui/toaster";
 import { visibleControls } from "@/components/untrusted-text";
-import { filesUnavailable, RefusedChange } from "@/features/files/files-unavailable";
+import {
+  filesUnavailable,
+  lookAgain,
+  projectClosed,
+  RefusedChange,
+} from "@/features/files/files-unavailable";
 import { MAX_UPLOAD_BYTES, NAME_REFUSED, TOO_LARGE } from "@/features/files/messages";
 import { joinPath, nameOf, parentOf, segmentsOf } from "@/features/files/paths";
 import { useFileRoot } from "@/features/files/root";
@@ -39,6 +44,8 @@ export interface ChangesState {
   nameFocus: RefObject<"asked" | "held" | null>;
   /** Upload and New folder are offered: not while the files can't be reached. */
   canAdd: boolean;
+  /** False in an archived project: what is left of the changes made before still shows, and none is offered. */
+  canChange: boolean;
 }
 
 export interface ChangesActions {
@@ -99,9 +106,8 @@ export function ChangesProvider({
   const refresh = () => qc.invalidateQueries({ queryKey: root.key });
   /** The error when none of the files can be changed for now. The page then looks again, so it says so too. */
   const refusal = (e: unknown): ApiError | undefined => {
-    const refused = filesUnavailable(e);
-    if (refused) void qc.invalidateQueries({ queryKey: [...root.key, "file"] });
-    return refused;
+    void lookAgain(qc, root, e, [...root.key, "file"]);
+    return projectClosed(e) ?? filesUnavailable(e);
   };
   const patch = (id: number, p: Partial<Pending>) =>
     setPending((all) => all.map((x) => (x.id === id ? { ...x, ...p } : x)));
@@ -243,15 +249,17 @@ export function ChangesProvider({
         const refused = refusal(e);
         notify({
           text: refused
-            ? `Couldn't delete ${visibleControls(nameOf(path))}. ${refused.message}`
+            ? visibleControls(`Couldn't delete ${nameOf(path)}. ${refused.message}`)
             : failureText(e),
         });
       }
     },
   };
 
+  const canChange = root.readOnly === undefined;
+  const state = { folder, pending, naming, nameFocus, canAdd: canAdd && canChange, canChange };
   return (
-    <Ctx value={{ state: { folder, pending, naming, nameFocus, canAdd }, actions }}>
+    <Ctx value={{ state, actions }}>
       <input
         ref={picker}
         hidden

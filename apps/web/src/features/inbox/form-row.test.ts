@@ -14,6 +14,7 @@ const form = (o: Partial<Form>): Form => ({
   resolvedAt: null,
   outcome: null,
   reason: null,
+  projectName: null,
   ...o,
 });
 const now = new Date(2026, 11, 8, 12, 30);
@@ -54,5 +55,18 @@ test.each([
     "Expired · Browser · 7 Dec, 13:17",
   ],
 ])("an access request row, %s", (_, f, line) => {
+  expect(formLine(f, now)).toBe(line);
+});
+
+const deletion = (o: Partial<Form> = {}) =>
+  form({ kind: "delete_project", capability: null, projectName: "Brownie", resolvedAt: at, ...o });
+
+test.each([
+  ["open", deletion({ resolvedAt: null }), "Asked to delete a project"],
+  ["approved", deletion({ state: "answered" }), "Approved · Delete Brownie · 11:53"],
+  ["declined", deletion({ state: "declined" }), "Declined · Delete Brownie · 11:53"],
+  ["expired", deletion({ state: "expired" }), "Expired · Delete Brownie · 11:53"],
+  ["withdrawn", deletion({ state: "withdrawn" }), "Withdrawn · Delete Brownie · 11:53"],
+])("the row of a request to delete a project, %s", (_, f, line) => {
   expect(formLine(f, now)).toBe(line);
 });

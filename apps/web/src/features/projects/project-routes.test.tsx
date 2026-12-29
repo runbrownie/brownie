@@ -2,13 +2,16 @@ import type { Project } from "@brownie/shared";
 import { EditorView } from "@codemirror/view";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { WsOptions } from "@/lib/ws";
+import { toastTimersDone } from "@/test/clear-toasts";
 import { installFakeXhr } from "@/test/fake-xhr";
 import { entry, folderFile, listing, textFile } from "@/test/files-fixtures";
 import { json, mockApi } from "@/test/mock-api";
 import { stubPageWidth } from "@/test/page-width";
 import { alice, renderApp } from "@/test/render-app";
+
+afterAll(toastTimersDone);
 
 const ws = vi.hoisted(() => ({ onMessage: undefined as WsOptions["onMessage"] | undefined }));
 vi.mock("@/lib/ws", () => ({
@@ -39,6 +42,8 @@ const project = (id: string, name: string): Project => ({
   blocked: false,
   createdBy: null,
   createdAt: "2026-12-10T10:00:00.000Z",
+  archived: null,
+  deletion: null,
 });
 
 /** Everyone and the projects `p1` and `p2`, each with plan.md; `names` can change as a rename does. */
@@ -49,7 +54,7 @@ function serve(names: Record<string, string>) {
     [`GET /api/projects/${id}/files/plan.md?as=file`]: () => json(textFile("plan.md", text, "h1")),
   });
   return mockApi({
-    "GET /api/projects": () => json({ projects: [], everyone: { blocked: false } }),
+    "GET /api/projects": () => json({ projects: [], archived: [], everyone: { blocked: false } }),
     "GET /api/projects/p1": () => json(project("p1", names.p1 ?? "")),
     "GET /api/projects/p2": () => json(project("p2", "Borealis")),
     ...files("p1"),

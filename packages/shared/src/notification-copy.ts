@@ -235,7 +235,9 @@ function itemBurst(
             ? `${NUM.format(sorted.length)} requests`
             : form.kind === "access" && form.capability
               ? `Needs ${capabilityName(form.capability)}`
-              : `Needs ${secretsAsked(form.fieldCount, form.secretFieldCount) ?? "your input"}`,
+              : form.kind === "delete_project"
+                ? "Needs approval to delete a project"
+                : `Needs ${secretsAsked(form.fieldCount, form.secretFieldCount) ?? "your input"}`,
         newestId: newest.id,
         itemIds,
         open: { to: "/inbox", search: { item: oldest.id } },

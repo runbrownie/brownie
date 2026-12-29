@@ -143,6 +143,7 @@ export function SaveBar({
   outcome,
   outcomeKey,
   canSave,
+  heldBy,
   onSave,
   onDiscard,
   returnFocus,
@@ -163,6 +164,8 @@ export function SaveBar({
   outcomeKey: number;
   /** False while the save is blocked (invalid, locked by a file edit): Save stays, held, described by the consequence. */
   canSave: boolean;
+  /** The id of what says elsewhere on the page why Save is held, in place of the consequence. */
+  heldBy?: string | undefined;
   onSave(): void;
   onDiscard(): void;
   /** The form column (tabIndex -1): focus goes there when the bar, or the control holding focus, leaves. */
@@ -378,7 +381,7 @@ export function SaveBar({
                       type="button"
                       aria-disabled={blocked || undefined}
                       aria-busy={saving || undefined}
-                      aria-describedby={describes ? noteId : undefined}
+                      aria-describedby={heldBy ?? (describes ? noteId : undefined)}
                       aria-keyshortcuts={shortcut}
                       className="h-10 min-w-32 @max-[40rem]:min-w-fit! @max-[40rem]:flex-1"
                       onClick={trySave}

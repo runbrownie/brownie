@@ -29,11 +29,14 @@ export const FormEntry = memo(function FormEntry({
   const handle = useHandle(agentRef);
   // The Inbox row's and the push's rule (design §10.4, call 5): every field a secret is counted, else "some details".
   const secrets = entry.fields.filter((f) => f.type === "secret").length;
-  const asked = `asked for ${
-    entry.requestKind === "access" && entry.capability
-      ? capabilityName(entry.capability)
-      : (secretsAsked(entry.fields.length, secrets) ?? "some details")
-  }`;
+  const asked =
+    entry.requestKind === "delete_project"
+      ? "asked to delete a project"
+      : `asked for ${
+          entry.requestKind === "access" && entry.capability
+            ? capabilityName(entry.capability)
+            : (secretsAsked(entry.fields.length, secrets) ?? "some details")
+        }`;
   return (
     <div data-form-entry className={`min-w-0 ${ROW_GUTTER} ${gap}`}>
       <SpeakerLine

@@ -1,10 +1,13 @@
 import type { Project } from "@brownie/shared";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, test, vi } from "vitest";
 import { closeSheet } from "@/features/sheets/sheet-store";
+import { toastTimersDone } from "@/test/clear-toasts";
 import { json, mockApi } from "@/test/mock-api";
 import { alice, renderApp } from "@/test/render-app";
+
+afterAll(toastTimersDone);
 
 vi.mock("@/lib/auth-client", () => ({ authClient: { getSession: vi.fn() } }));
 vi.mock("@/lib/ws", () => ({
@@ -30,6 +33,8 @@ const project = (name: string, over: Partial<Project> = {}): Project => ({
   blocked: false,
   createdBy: null,
   createdAt: "2026-12-10T10:00:00.000Z",
+  archived: null,
+  deletion: null,
   ...over,
 });
 
@@ -37,7 +42,7 @@ const named = (count: number) => Array.from({ length: count }, (_, i) => project
 
 function serve(projects: Project[]) {
   return mockApi({
-    "GET /api/projects": () => json({ projects, everyone: { blocked: false } }),
+    "GET /api/projects": () => json({ projects, archived: [], everyone: { blocked: false } }),
     "GET /api/projects/last-changes": () => json({ changes: {} }),
   });
 }
@@ -69,9 +74,13 @@ test("Everyone comes first, then the projects by name, each row one link to its 
 });
 
 test.each([
-  ["The product.\nMore about it.", [agent("a"), agent("b"), agent("c")], "The product. · 3 agents"],
-  ["Mount layer.", [agent("a")], "Mount layer. · 1 agent"],
-  ["Mount layer.", [], "Mount layer. · No agents"],
+  [
+    "The product.\nMore about it.",
+    [agent("a"), agent("b"), agent("c")],
+    "The product.\u00a0· 3 agents",
+  ],
+  ["Mount layer.", [agent("a")], "Mount layer.\u00a0· 1 agent"],
+  ["Mount layer.", [], "Mount layer.\u00a0· No agents"],
   ["", [agent("a"), agent("b")], "2 agents"],
 ])("a row's second line for %j says %j agents as %s", async (description, agents, line) => {
   serve([project("Brownie", { description, agents })]);
@@ -200,7 +209,7 @@ test("a failed load says so, and Retry loads the projects", async () => {
   await rows(1);
   expect(screen.queryByText(NONE_YET)).toBeNull();
   api.on("GET /api/projects", () =>
-    json({ projects: [project("Brownie")], everyone: { blocked: false } }),
+    json({ projects: [project("Brownie")], archived: [], everyone: { blocked: false } }),
   );
   await userEvent.click(screen.getByRole("button", { name: "Retry" }));
   await rows(2);
@@ -210,7 +219,11 @@ test("a failed load says so, and Retry loads the projects", async () => {
 test("the list says nothing about files that can't be reached or need repair", async () => {
   const api = serve([]);
   api.on("GET /api/projects", () =>
-    json({ projects: [project("Brownie", { blocked: true })], everyone: { blocked: true } }),
+    json({
+      projects: [project("Brownie", { blocked: true })],
+      archived: [],
+      everyone: { blocked: true },
+    }),
   );
   renderApp("/projects", alice);
   await rows(2);

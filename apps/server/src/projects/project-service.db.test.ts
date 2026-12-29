@@ -26,10 +26,12 @@ import { createTestDb } from "../test/helpers.ts";
 import { seedTestUser, testRef } from "../test/principals.ts";
 import { ProjectNotes } from "./project-notes.ts";
 import { ProjectService } from "./project-service.ts";
+import { ProjectWrites } from "./project-writes.ts";
 
 const TIMEOUT = 10_000;
 const MINUTE = 60_000;
 const AWAY = "/shared/elsewhere";
+const STARTED = new Date("2026-12-28T10:00:00.000Z");
 
 let t: Awaited<ReturnType<typeof createTestDb>>;
 let by: Actor;
@@ -56,13 +58,26 @@ afterEach(() => {
 afterAll(() => t.close());
 
 /** What a note says, and the README, have their own tests. */
-const notes = { added: async () => {}, removed: async () => {}, changed: async () => {} };
+const notes = {
+  added: async () => {},
+  removed: async () => {},
+  changed: async () => {},
+  archived: async () => {},
+  restored: async () => {},
+};
 
 function setup(
   o: {
     blockedChanged?: (id: string) => void;
     /** Notes of its own, in place of those that only record who was asked for. */
-    notes?: (acl: AclSync) => Pick<ProjectNotes, "added" | "removed" | "changed">;
+    notes?: (
+      acl: AclSync,
+    ) => Pick<ProjectNotes, "added" | "removed" | "changed" | "archived" | "restored">;
+    /** The projects whose delete runs. */
+    deleting?: Set<string>;
+    writes?: Pick<ProjectWrites, "during">;
+    /** Called at each `changed`. */
+    onChanged?: (ids: string[]) => void;
   } = {},
 ) {
   const drive = createFakeDrive({ timeoutMs: TIMEOUT });
@@ -81,9 +96,16 @@ function setup(
       ...notes,
       added: async (_, project, ids) => void told.push(["added", project.name, ids]),
       removed: async (_, project, ids) => void told.push(["removed", project.name, ids]),
+      archived: async (_, project, ids) => void told.push(["archived", project.name, ids]),
+      restored: async (_, project, ids) => void told.push(["restored", project.name, ids]),
     },
+    deleting: (id) => (o.deleting?.has(id) ? { startedAt: STARTED, by: by.ref } : undefined),
+    writes: o.writes ?? new ProjectWrites({}),
     log,
-    changed: (ids) => changes.push(ids),
+    changed: (ids) => {
+      changes.push(ids);
+      o.onChanged?.(ids);
+    },
     actions: {
       emit: async (_, a) => void told.push([a.verb, a.subject, a.agents]),
       refused: async () => {},
@@ -213,10 +235,36 @@ describe("creating a project", () => {
       blocked: false,
       createdBy: by.ref,
       createdAt: expect.any(String),
+      archived: null,
+      deletion: null,
     });
     expect(has("brownie")).toEqual(subjects(a, c));
     expect(await storedId(project.id)).toBe((await drive.stat("/shared/brownie"))?.id);
     expect(changes).toEqual([[project.id]]);
+  });
+
+  test.each([
+    ["archived", false],
+    ["being deleted", true],
+  ])("its README isn't written once the project is %s", async (_, deleting) => {
+    const { drive, service, log } = setup({
+      writes: {
+        during: async (id, fn) => {
+          await t.sql`update projects set archived_at = now(),
+            delete_started_at = case when ${deleting} then now() end where id = ${id}`;
+          return fn();
+        },
+      },
+    });
+
+    const { project } = await service.create(by, { name: "Brownie" });
+
+    expect(await drive.stat("/shared/brownie/README.md")).toBeUndefined();
+    const failed = [
+      expect.objectContaining({ project: project.id }),
+      "Writing a new project's README failed",
+    ];
+    expect(log.warn.mock.calls).toEqual(deleting ? [failed] : []);
   });
 
   test("a second name with the same folder gets a suffix", async () => {
@@ -530,14 +578,18 @@ describe("what is refused", () => {
     },
   );
 
-  test("a project that doesn't exist, or is archived, for every read and change", async () => {
+  test("a project that doesn't exist for every read and change, and an archived one for every change but restoring it", async () => {
     const { service } = setup();
     const a = await agent();
     const { project } = await service.create(by, { name: "Brownie", agentIds: [a] });
     await t.sql`update projects set archived_at = now()`;
     const error = { status: 404, code: "project_not_found" };
-    for (const id of [randomUUID(), "nonsense", project.id]) {
+    for (const id of [randomUUID(), "nonsense"]) {
       await expect(service.get(id)).rejects.toMatchObject(error);
+      await expect(service.archive(by, id)).rejects.toMatchObject(error);
+      await expect(service.restore(by, id)).rejects.toMatchObject(error);
+    }
+    for (const id of [randomUUID(), "nonsense", project.id]) {
       await expect(service.update(by, id, { name: "X" })).rejects.toMatchObject(error);
       await expect(service.addAgents(by, id, [a])).rejects.toMatchObject(error);
       await expect(service.removeAgent(by, id, a)).rejects.toMatchObject(error);
@@ -815,6 +867,484 @@ describe("adding and removing agents", () => {
       code: "project_drive_failed",
     });
     expect(await assigned(project.id)).toEqual([dev, penny].sort());
+  });
+});
+
+describe("archiving and restoring a project", () => {
+  const place = "/shared/brownie";
+  const repair =
+    "The folder shared/brownie needs repair on the drive. The server log says what's wrong.";
+  /** What archiving and restoring change, with the microseconds. */
+  const archivedRow = async (project: string) =>
+    (
+      await t.sql`select archived_at::text as at, archived_by as by, delete_started_at::text as deleting
+        from projects where id = ${project}`
+    )[0];
+  const LIVE = { at: null, by: null, deleting: null };
+
+  /** Until the test ends, no project can be archived, or none restored, in the database. */
+  async function refuseSaves(what: "archive" | "restore") {
+    await t.sql`create function no_save() returns trigger language plpgsql as
+      $$ begin raise exception 'no save'; end $$`;
+    const becomes = what === "archive" ? "is not null" : "is null";
+    await t.sql.unsafe(`create trigger no_save before update on projects for each row
+      when (new.archived_at ${becomes} and new.archived_at is distinct from old.archived_at)
+      execute function no_save()`);
+    onTestFinished(async () => {
+      await t.sql`drop function no_save cascade`;
+    });
+  }
+
+  /** Brownie with these agents, and what was told about making it forgotten. */
+  async function made(s: ReturnType<typeof setup>, agentIds: string[]) {
+    const { project } = await s.service.create(by, { name: "Brownie", agentIds });
+    s.changes.splice(0);
+    s.told.splice(0);
+    return project;
+  }
+
+  test("nobody is on the list before the row changes, and restoring gives the same subjects access again", async () => {
+    const s = setup();
+    const { drive, service, changes, told, has } = s;
+    const [a, c1, c2] = [await agent(), await chief(), await chief()];
+    const spawned = await agent(undefined, { kind: "ephemeral", reportsTo: a });
+    const session = await agent(undefined, { kind: "session", reportsTo: a });
+    const bySession = await agent(undefined, { kind: "ephemeral", reportsTo: session });
+    const project = await made(s, [a]);
+    const all = subjects(a, spawned, bySession, c1, c2);
+    expect(has("brownie")).toEqual(all);
+    /** Each write of the list, with whether the project was archived by then. */
+    const writes: [number, boolean][] = [];
+    const { setAcl } = drive;
+    drive.setAcl = async (path, entries) => {
+      if (path === place)
+        writes.push([entries.length, (await archivedRow(project.id))?.at !== null]);
+      return setAcl(path, entries);
+    };
+
+    const archived = await service.archive(by, project.id.toUpperCase());
+    expect(archived).toEqual({
+      ...project,
+      archived: { at: expect.any(String), by: by.ref },
+    });
+    expect(has("brownie")).toEqual([]);
+    expect(await assigned(project.id)).toEqual([a]);
+    expect(writes).toEqual([[0, false]]);
+
+    expect(await service.restore(by, project.id.toUpperCase())).toEqual(project);
+    expect(has("brownie")).toEqual(all);
+    expect(writes).toEqual([
+      [0, false],
+      [5, false],
+    ]);
+    expect(changes).toEqual([[project.id], [project.id]]);
+    expect(told).toEqual([
+      ["archived", "Brownie", [a]],
+      ["project_archived", "Brownie", undefined],
+      ["restored", "Brownie", [a]],
+      ["project_restored", "Brownie", undefined],
+    ]);
+  });
+
+  test("restoring follows the agents as they are now: not one archived meanwhile, but one unarchived meanwhile", async () => {
+    const s = setup();
+    const { service, told, has } = s;
+    const [goes, comes] = [await agent(), await agent()];
+    const project = await made(s, [goes, comes]);
+    await t.sql`update agents set archived_at = now() where id = ${comes}`;
+    await service.archive(by, project.id);
+    await t.sql`update agents set archived_at = now() where id = ${goes}`;
+    await t.sql`update agents set archived_at = null where id = ${comes}`;
+
+    // Those that would have access again.
+    const agentsOf = async () => (await service.get(project.id)).agents.map((x) => x.ref);
+    expect(await agentsOf()).toEqual([testRef(comes)]);
+    await service.restore(by, project.id);
+    expect(has("brownie")).toEqual(subjects(comes));
+    expect(await agentsOf()).toEqual([testRef(comes)]);
+    expect(told).toEqual([
+      ["archived", "Brownie", [goes]],
+      ["project_archived", "Brownie", undefined],
+      ["restored", "Brownie", [comes]],
+      ["project_restored", "Brownie", undefined],
+    ]);
+  });
+
+  test.each([
+    ["archive", "refuses"],
+    ["archive", "hangs"],
+    ["restore", "refuses"],
+    ["restore", "hangs"],
+  ] as const)(
+    "%s while the drive %s: it fails, and the row and the list stay as they were",
+    async (what, how) => {
+      const s = setup();
+      const { drive, service, changes, told, pass, has } = s;
+      const a = await agent();
+      const project = await made(s, [a]);
+      if (what === "restore") {
+        await service.archive(by, project.id);
+        changes.splice(0);
+        told.splice(0);
+      }
+      const row = await archivedRow(project.id);
+      const list = has("brownie");
+      let down = true;
+      let release: (() => void) | undefined;
+      before(
+        drive,
+        ["setAcl"],
+        () => down,
+        () => {
+          if (how === "refuses") throw refused();
+          release ??= drive.holdAll();
+        },
+      );
+
+      await expect(timeouts(drive, service[what](by, project.id))).rejects.toMatchObject({
+        status: 503,
+        code: "project_drive_failed",
+        message: `Couldn't ${what} Brownie. Try again.`,
+      });
+
+      expect(await archivedRow(project.id)).toEqual(row);
+      down = false;
+      release?.();
+      // The late write lands, and the list is written after it.
+      for (let i = 0; i < 3; i++) await pass(MINUTE);
+      expect(has("brownie")).toEqual(list);
+      // A restore saves the row before its list is written.
+      expect(changes).toEqual(what === "restore" ? [[project.id]] : []);
+      expect(told).toEqual([]);
+    },
+  );
+
+  test("the save of an archive fails after the drive emptied the list: its agents are on it again", async () => {
+    const s = setup();
+    const { service, changes, told, has } = s;
+    const a = await agent();
+    const project = await made(s, [a]);
+    await refuseSaves("archive");
+
+    const error = await service.archive(by, project.id).catch((err) => err);
+
+    expect(String(error.cause)).toContain("no save");
+    expect(await archivedRow(project.id)).toEqual(LIVE);
+    expect(has("brownie")).toEqual(subjects(a));
+    expect([changes, told]).toEqual([[], []]);
+  });
+
+  test("the save of a restore fails: the project stays archived, with nobody on its list", async () => {
+    const s = setup();
+    const { service, changes, told, has } = s;
+    const project = await made(s, [await agent()]);
+    await service.archive(by, project.id);
+    const row = await archivedRow(project.id);
+    await refuseSaves("restore");
+
+    const error = await service.restore(by, project.id).catch((err) => err);
+
+    expect(String(error.cause)).toContain("no save");
+    expect(await archivedRow(project.id)).toEqual(row);
+    expect(has("brownie")).toEqual([]);
+    expect([changes, told]).toEqual([
+      [[project.id]],
+      [
+        ["archived", "Brownie", expect.anything()],
+        ["project_archived", "Brownie", undefined],
+      ],
+    ]);
+  });
+
+  test("the list write of a restore fails: the change is told once, after the project is archived again", async () => {
+    /** The row as read when each `changed` was told. */
+    const seen: ReturnType<typeof archivedRow>[] = [];
+    const s = setup({ onChanged: ([told]) => void seen.push(archivedRow(told ?? "")) });
+    const { drive, service, changes, told } = s;
+    const { id } = await made(s, [await agent()]);
+    await service.archive(by, id);
+    const row = await archivedRow(id);
+    changes.splice(0);
+    told.splice(0);
+    seen.splice(0);
+    before(
+      drive,
+      ["setAcl"],
+      () => true,
+      () => {
+        throw refused();
+      },
+    );
+
+    await expect(service.restore(by, id.toUpperCase())).rejects.toMatchObject({
+      code: "project_drive_failed",
+    });
+
+    expect(changes).toEqual([[id]]);
+    expect(await Promise.all(seen)).toEqual([row]);
+    expect(told).toEqual([]);
+  });
+
+  test("restoring fails and can't be undone: the project is live, the change is announced, and the list follows the row", async () => {
+    const s = setup();
+    const { drive, service, changes, told, pass, has } = s;
+    const a = await agent();
+    const project = await made(s, [a]);
+    await service.archive(by, project.id);
+    changes.splice(0);
+    told.splice(0);
+    let down = true;
+    before(
+      drive,
+      ["setAcl"],
+      () => down,
+      () => {
+        throw refused();
+      },
+    );
+    await refuseSaves("archive");
+
+    const error = await service.restore(by, project.id.toUpperCase()).catch((err) => err);
+
+    expect(String(error.cause)).toContain("no save");
+    expect(await archivedRow(project.id)).toEqual(LIVE);
+    expect(changes).toEqual([[project.id]]);
+    expect(told).toEqual([]);
+    down = false;
+    await pass(MINUTE);
+    expect(has("brownie")).toEqual(subjects(a));
+  });
+
+  test.each([
+    [
+      "with an agent that may still have access",
+      true,
+      true,
+      ", so its agents may still have access",
+    ],
+    ["with an agent, closed", true, false, ""],
+    ["without agents", false, true, ""],
+  ])("archiving a blocked project, %s", async (_, withAgent, open, may) => {
+    const s = setup();
+    const { drive, service, told } = s;
+    // On its list without being one of its agents.
+    await chief();
+    const project = await made(s, withAgent ? [await agent()] : []);
+    await block(drive, "brownie");
+    if (open)
+      before(
+        drive,
+        ["setAcl"],
+        (p) => p === AWAY,
+        () => {
+          throw refused();
+        },
+      );
+
+    await expect(service.archive(by, project.id)).rejects.toMatchObject({
+      status: 409,
+      code: "project_blocked",
+      message: `Couldn't archive Brownie${may}. ${repair}`,
+      extra: { folder: "brownie", stillHasAccess: open },
+    });
+    expect(await archivedRow(project.id)).toEqual(LIVE);
+    expect(told).toEqual([]);
+  });
+
+  test.each([true, false])(
+    "restoring a blocked project (known to be blocked: %s) is refused until its folder is repaired",
+    async (known) => {
+      const s = setup();
+      const { drive, acl, service, changes, told, has } = s;
+      const a = await agent();
+      const project = await made(s, [a]);
+      await service.archive(by, project.id);
+      changes.splice(0);
+      told.splice(0);
+      const row = await archivedRow(project.id);
+      await block(drive, "brownie");
+      if (known) await acl.attempt([{ kind: "project", projectId: project.id }]);
+      expect(acl.blocked(project.id)).toBe(known);
+      /** Whether the project was archived at each call that looked at its place. */
+      const seen: boolean[] = [];
+      const { stat } = drive;
+      drive.stat = async (path) => {
+        if (path === place) seen.push((await archivedRow(project.id))?.at !== null);
+        return stat(path);
+      };
+
+      await expect(service.restore(by, project.id)).rejects.toMatchObject({
+        status: 409,
+        code: "project_blocked",
+        message: `Couldn't restore Brownie. ${repair}`,
+        extra: { folder: "brownie", stillHasAccess: false },
+      });
+      // A block that is known is refused before anything is saved.
+      if (known) expect(seen).not.toContain(false);
+      expect(await archivedRow(project.id)).toEqual(row);
+      expect(has("brownie")).toEqual([]);
+      expect(changes).toEqual(known ? [] : [[project.id]]);
+      expect(told).toEqual([]);
+
+      await drive.remove(`${place}/other.md`);
+      await drive.removeFolder(place);
+      expect(await service.restore(by, project.id)).toMatchObject({
+        archived: null,
+        blocked: false,
+      });
+      expect(has("brownie")).toEqual(subjects(a));
+    },
+  );
+
+  test.each([
+    [
+      "stopped",
+      "project_partly_deleted",
+      "Brownie was partly deleted, so it can't be restored. Delete it again to finish.",
+    ],
+    ["running", "project_deleting", "Brownie is already being deleted."],
+  ])("a project whose delete is %s can't be restored", async (state, code, message) => {
+    const deleting = new Set<string>();
+    const s = setup({ deleting });
+    const { service, changes, told, has } = s;
+    const project = await made(s, [await agent()]);
+    await service.archive(by, project.id);
+    await t.sql`update projects set delete_started_at = now() where id = ${project.id}`;
+    if (state === "running") deleting.add(project.id);
+    const row = await archivedRow(project.id);
+    changes.splice(0);
+    told.splice(0);
+
+    await expect(service.restore(by, project.id)).rejects.toMatchObject({
+      status: 409,
+      code,
+      message,
+    });
+
+    expect(await archivedRow(project.id)).toEqual(row);
+    expect(has("brownie")).toEqual([]);
+    expect([changes, told]).toEqual([[], []]);
+  });
+
+  test("the files of a project whose delete runs can't be asked for", async () => {
+    const deleting = new Set<string>();
+    const s = setup({ deleting });
+    const project = await made(s, []);
+    await s.service.archive(by, project.id);
+    await t.sql`update projects set delete_started_at = now() where id = ${project.id}`;
+    deleting.add(project.id);
+    await expect(s.service.folder(project.id)).rejects.toMatchObject({
+      status: 409,
+      code: "project_deleting",
+      message: "Brownie is already being deleted.",
+    });
+  });
+
+  test("a second archive or restore, at once or later, is a success that changes and tells nothing", async () => {
+    const s = setup();
+    const { service, changes, told } = s;
+    const a = await agent();
+    const project = await made(s, [a]);
+    const other: Actor = {
+      kind: "human",
+      ref: (await seedTestUser(t.db, `h-${randomUUID()}`)).ref,
+      handle: "kim",
+    };
+
+    const [first, second] = await Promise.all([
+      service.archive(by, project.id),
+      service.archive(other, project.id),
+    ]);
+    expect(first.archived?.by).toBe(by.ref);
+    expect(second).toEqual(first);
+    expect(await service.archive(other, project.id)).toEqual(first);
+    expect(changes).toEqual([[project.id]]);
+    expect(told).toEqual([
+      ["archived", "Brownie", [a]],
+      ["project_archived", "Brownie", undefined],
+    ]);
+
+    const both = await Promise.all([
+      service.restore(by, project.id),
+      service.restore(other, project.id),
+    ]);
+    expect(both).toEqual([project, project]);
+    expect(changes).toHaveLength(2);
+    // One note and one action each.
+    expect(told).toHaveLength(4);
+  });
+
+  test("archiving and removing an agent at once: whichever is first, nobody is on the list", async () => {
+    const s = setup();
+    const { service, has } = s;
+    const [a, b] = [await agent(), await agent()];
+    const project = await made(s, [a, b]);
+
+    const [removal] = await Promise.allSettled([
+      service.removeAgent(by, project.id, a),
+      service.archive(by, project.id),
+    ]);
+    expect(removal.status).toBe("fulfilled");
+    expect(has("brownie")).toEqual([]);
+    await service.restore(by, project.id);
+    expect(has("brownie")).toEqual(subjects(b));
+
+    const [, late] = await Promise.allSettled([
+      service.archive(by, project.id),
+      service.removeAgent(by, project.id, b),
+    ]);
+    expect(late).toMatchObject({ reason: { code: "project_not_found" } });
+    expect(has("brownie")).toEqual([]);
+    expect(await assigned(project.id)).toEqual([b]);
+  });
+
+  test("each read has the projects it is for: live, archived, being deleted and partly deleted", async () => {
+    const deleting = new Set<string>();
+    const { service } = setup({ deleting });
+    const a = await agent();
+    const make = async (name: string) =>
+      (await service.create(by, { name, agentIds: [a] })).project.id;
+    const [live, first, partly, running] = [
+      await make("Live"),
+      await make("Archived"),
+      await make("Partly"),
+      await make("Running"),
+    ];
+    // Not in the order of their names, nor of their making.
+    for (const id of [partly, running, first]) await service.archive(by, id);
+    await t.sql`update projects set delete_started_at = now() where id in (${partly}, ${running})`;
+    deleting.add(running);
+
+    const list = await service.list();
+    expect(list.projects.map((p) => p.id)).toEqual([live]);
+    expect(list.archived.map((p) => [p.id, p.deletion])).toEqual([
+      [first, null],
+      [running, { state: "running", startedAt: STARTED.toISOString(), by: by.ref }],
+      [partly, { state: "stopped" }],
+    ]);
+    for (const p of [...list.projects, ...list.archived])
+      expect(await service.get(p.id)).toEqual(p);
+
+    expect((await service.byName("live")).id).toBe(live);
+    expect((await service.ofAgent(a)).map((p) => p.id)).toEqual([live]);
+    expect((await service.folders()).map((p) => p.id)).toEqual([live]);
+    for (const p of list.archived) {
+      await expect(service.byName(p.name)).rejects.toMatchObject({
+        status: 404,
+        message: `No project named ${p.name}.`,
+      });
+      expect(await service.archivedByName(` ${p.name.toUpperCase()} `)).toEqual(p);
+    }
+    await expect(service.archivedByName("live")).rejects.toMatchObject({
+      status: 409,
+      code: "project_not_archived",
+      message: "Live isn't archived. Archive it first.",
+    });
+    await expect(service.archivedByName("Nothing")).rejects.toMatchObject({
+      status: 404,
+      code: "project_not_found",
+      message: "No project named Nothing.",
+    });
   });
 });
 
@@ -1320,7 +1850,15 @@ describe("reading projects", () => {
     let queries = 0;
     const db = drizzle(t.sql, { schema, logger: { logQuery: () => queries++ } });
     const log = { warn: vi.fn(), error: vi.fn() };
-    const counted = new ProjectService({ db, acl, drive, notes, log });
+    const counted = new ProjectService({
+      db,
+      acl,
+      drive,
+      notes,
+      writes: new ProjectWrites({}),
+      deleting: () => undefined,
+      log,
+    });
     const agentIds = [await agent(), await agent()];
     await chief();
     const count = async () => {

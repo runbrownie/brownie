@@ -1,7 +1,7 @@
 import type { OpenFile as Opened } from "@brownie/shared";
 import { DownloadCard } from "@/features/files/download-card";
 import { FileStrip } from "@/features/files/file-strip";
-import { EveryoneNote } from "@/features/files/generated-note";
+import { ArchivedNote, EveryoneNote } from "@/features/files/generated-note";
 import { ImageFile } from "@/features/files/image-file";
 import { nameOf } from "@/features/files/paths";
 import { useFileRoot } from "@/features/files/root";
@@ -26,9 +26,12 @@ export function OpenFile({
     runsCode: file.executable === true,
   };
   const download = root.rawPath(path, true);
-  const note = file.readOnly === "link" && (
-    <EveryoneNote what="file" path={file.everyonePath ?? ""} />
-  );
+  const note =
+    file.readOnly === "link" ? (
+      <EveryoneNote what="file" path={file.everyonePath ?? ""} />
+    ) : (
+      <ArchivedNote />
+    );
   switch (view.kind) {
     case "image":
       return (

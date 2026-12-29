@@ -2,14 +2,16 @@ import type { FileEntry, OpenFile } from "@brownie/shared";
 import { EditorView } from "@codemirror/view";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { clearToasts } from "@/test/clear-toasts";
+import { afterAll, afterEach, beforeEach, expect, test, vi } from "vitest";
+import { clearToasts, toastTimersDone } from "@/test/clear-toasts";
 import { fakeMatchMedia } from "@/test/fake-match-media";
 import { installFakeXhr, lastXhr } from "@/test/fake-xhr";
 import { entry, folderFile, listing, textFile } from "@/test/files-fixtures";
 import { json, mockApi } from "@/test/mock-api";
 import { stubPageWidth } from "@/test/page-width";
 import { alice, renderApp } from "@/test/render-app";
+
+afterAll(toastTimersDone);
 
 vi.mock("@/lib/auth-client", () => ({ authClient: { getSession: vi.fn() } }));
 vi.mock("@/lib/ws", () => ({

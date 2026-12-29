@@ -26,7 +26,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { notify } from "@/components/ui/toaster";
 import { visibleControls } from "@/components/untrusted-text";
-import { useOwnerLabel, usePrincipal } from "@/features/principals/use-principal";
+import { useAttributedName } from "@/features/principals/use-principal";
 import { projectOptions, projectsKey, updateProject } from "@/features/projects/api";
 import {
   descriptionProblem,
@@ -41,6 +41,7 @@ import {
   type SaveFailed,
 } from "@/features/projects/use-project-edit";
 import { projectDetailsPanel, sectionId } from "@/features/projects/use-project-panel";
+import { whyRefused } from "@/features/projects/why-refused";
 import { formatDay } from "@/features/session/format";
 import { clearDraftIf, draftGeneration, peekDraft, useSheetDraft } from "@/features/sheets/drafts";
 import { cn } from "@/lib/utils";
@@ -67,7 +68,8 @@ export function ProjectAbout({
       const at = document.activeElement;
       // The form took the focus along, or it is on the panel's own controls: never from elsewhere on the page.
       if (!at || at === document.body || projectDetailsPanel()?.contains(at)) {
-        editButton.current?.focus();
+        // An archived project has no Edit details to go back to.
+        (editButton.current ?? projectDetailsPanel()?.querySelector("h2"))?.focus();
       }
     }
     wasEditing.current = editing;
@@ -100,6 +102,7 @@ function Facts({
   onEdit: ProjectEdit["start"];
 }) {
   const description = visibleControls(project.description);
+  const creator = useAttributedName(project.createdBy);
   const created = formatDay(new Date(project.createdAt), new Date());
   return (
     <>
@@ -111,40 +114,27 @@ function Facts({
         ) : (
           <p className="text-muted-foreground">No description.</p>
         )}
-        <Button
-          ref={editButton}
-          variant="ghost"
-          size="sm"
-          className="-ml-2.5"
-          onClick={(e) => onEdit("name", e.currentTarget)}
-        >
-          Edit details
-        </Button>
+        {!project.archived && (
+          <Button
+            ref={editButton}
+            variant="ghost"
+            size="sm"
+            className="-ml-2.5"
+            onClick={(e) => onEdit("name", e.currentTarget)}
+          >
+            Edit details
+          </Button>
+        )}
       </div>
       <Folder path={`shared/${project.folder}`} />
       {!folderMatchesName(project.folder, project.name) && (
         <p className="text-muted-foreground">{RENAMED}</p>
       )}
       <p className="text-muted-foreground [overflow-wrap:anywhere]">
-        {project.createdBy ? (
-          <CreatedBy by={project.createdBy} on={created} />
-        ) : (
-          `Created ${created}`
-        )}
+        {creator ? `Created by ${creator} · ${created}` : `Created ${created}`}
       </p>
     </>
   );
-}
-
-function CreatedBy({ by, on }: { by: string; on: string }) {
-  const { principal } = usePrincipal(by);
-  const ownerLabel = useOwnerLabel(by);
-  const who = principal
-    ? principal.kind === "human"
-      ? visibleControls(principal.name)
-      : `@${principal.handle}`
-    : ownerLabel;
-  return who ? `Created by ${who} · ${on}` : `Created ${on}`;
 }
 
 function Folder({ path }: { path: string }) {
@@ -312,7 +302,8 @@ function EditForm({
       void qc.invalidateQueries({ queryKey: projectsKey });
       // A form opened again meanwhile keeps what was typed since.
       if (clearDraftIf(key, sent) || shown.current) edit.end();
-    } catch (err) {
+    } catch (refused) {
+      const err = await whyRefused(qc, project.id, refused);
       if (draftGeneration() !== generation) return;
       if (edit.form.current) edit.form.current(err, done, held);
       else {

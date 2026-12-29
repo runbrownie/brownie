@@ -1,4 +1,5 @@
 import type { DeletedFile, FolderListing, OpenFile, SavedFile } from "@brownie/shared";
+import type { QueryClient } from "@tanstack/react-query";
 import type { LinkOptions } from "@tanstack/react-router";
 import { createContext, type ReactNode, useContext } from "react";
 
@@ -30,12 +31,17 @@ export interface FileRoot {
   href(path: string): LinkOptions;
   /** Query keys Refresh invalidates besides `key` (a skill's detail). */
   alsoRefresh?: readonly (readonly unknown[])[];
+  /** Reads the root's project again. False when it has no files to read: it is gone, or its delete has started. */
+  rereadProject?(qc: QueryClient): Promise<boolean>;
   /** Content can't change under you: no Refresh. */
   pinned: boolean;
   /** Text above this many bytes isn't shown (the download card's copy). */
   textCap: number;
   /** Where the agent's Configure page is: the note on a file Brownie writes links to it. Absent: no such files. */
   configure?: LinkOptions;
+  /** Its project is archived: files are shown and none can be changed, though `save` and `changes` are there. Edits made
+   *  before stay in their editor. */
+  readOnly?: "archived";
   /** Present: the browser offers Upload, New folder and Delete. */
   changes?: RootChanges;
   /** Present: text is editable (SaveBar, DiskNote, leave guard). Absent: a viewer. */

@@ -23,7 +23,10 @@ const list = (of: Record<string, string[]>): Projects => ({
     blocked: false,
     createdBy: null,
     createdAt: "2026-12-10T10:00:00.000Z",
+    archived: null,
+    deletion: null,
   })),
+  archived: [],
   everyone: { blocked: false },
 });
 

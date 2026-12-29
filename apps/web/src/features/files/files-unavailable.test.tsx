@@ -63,6 +63,8 @@ const project: Project = {
   blocked: false,
   createdBy: null,
   createdAt: "2026-12-10T10:00:00.000Z",
+  archived: null,
+  deletion: null,
 };
 
 // Undo is open for the next 30 s: the toast lasts that long, so the time has to be a near one.
@@ -102,7 +104,7 @@ function serve(
     };
   };
   const api = mockApi({
-    "GET /api/projects": () => json({ projects: [], everyone: { blocked: false } }),
+    "GET /api/projects": () => json({ projects: [], archived: [], everyone: { blocked: false } }),
     "GET /api/projects/p1": () => json(project),
     ...at("p1"),
     ...at("everyone"),
@@ -156,6 +158,7 @@ test("in a narrow header, the menu offers no Upload or New folder", async () => 
   expect(screen.getAllByRole("menuitem").map((el) => el.textContent)).toEqual([
     "Edit details…",
     "Copy folder path",
+    "Archive project",
   ]);
 });
 

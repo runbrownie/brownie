@@ -1,12 +1,5 @@
-import { Spinner } from "@/components/ui/spinner";
-import { ELAPSED_FROM_MS, minSec, SPINNER_AFTER_MS, useAfter, useNow } from "./clock";
+import { ELAPSED_FROM_MS, minSec, useNow } from "./clock";
 import { useViewport } from "./viewport-context";
-
-/** The spinner before a wait's line, only once it has taken 200 ms (each mount starts its own wait). */
-export function DelayedSpinner({ className }: { className?: string }) {
-  const slow = useAfter(SPINNER_AFTER_MS);
-  return slow ? <Spinner size="text" className={className} /> : null;
-}
 
 /** The browser starting, in words: while the image downloads, the first use's. */
 export const startingWords = (pulling: boolean) =>

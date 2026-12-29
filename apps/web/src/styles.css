@@ -727,19 +727,22 @@
   }
 }
 
-/* The save bar (components/save-bar.tsx) docked in the shell's slot must not cover a control scrolled into view or
-   focused. The margin sits on what the page body holds, not as a root scroll-padding: the bar sits outside the body,
-   so its own buttons never take it. The bar reports its height on the root while it shows. */
-[data-slot="sidebar-inset"] > :not([data-slot="save-bar-slot"]) * {
-  scroll-margin-bottom: var(--page-footer-clearance, 0px);
-}
-/* While typing, a browser scrolls a textarea's cursor into view by the page's scroll padding, not the field's margin.
-   It applies only while a textarea has the focus, so the bar's buttons still never take it. */
-html:has([data-slot="sidebar-inset"] textarea:focus) {
-  scroll-padding-bottom: var(--page-footer-clearance, 0px);
-}
-[data-slot="sidebar-inset"] > :not([data-slot="save-bar-slot"]) textarea:focus {
-  scroll-margin-bottom: 0;
+@layer base {
+  /* The save bar (components/save-bar.tsx) docked in the shell's slot must not cover a control scrolled into view or
+     focused. The margin sits on what the page body holds, not as a root scroll-padding: the bar sits outside the body,
+     so its own buttons never take it. The bar reports its height on the root while it shows.
+     In the base layer, so an element's own scroll margin (a `scroll-mb-*` class) wins. */
+  [data-slot="sidebar-inset"] > :not([data-slot="save-bar-slot"]) * {
+    scroll-margin-bottom: var(--page-footer-clearance, 0px);
+  }
+  /* While typing, a browser scrolls a textarea's cursor into view by the page's scroll padding, not the field's margin.
+     It applies only while a textarea has the focus, so the bar's buttons still never take it. */
+  html:has([data-slot="sidebar-inset"] textarea:focus) {
+    scroll-padding-bottom: var(--page-footer-clearance, 0px);
+  }
+  [data-slot="sidebar-inset"] > :not([data-slot="save-bar-slot"]) textarea:focus {
+    scroll-margin-bottom: 0;
+  }
 }
 
 /* The save bar enters from below (200ms) and leaves faster (150ms); a keyboard save or discard removes it at once

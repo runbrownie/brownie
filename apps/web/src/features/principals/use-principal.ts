@@ -1,6 +1,7 @@
 import { normaliseRef, type VisiblePrincipalItem } from "@brownie/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo } from "react";
+import { visibleControls } from "@/components/untrusted-text";
 import { handleText, principalsQueryOptions, requestPrincipal } from "./api";
 
 export type PrincipalLookup =
@@ -37,6 +38,17 @@ export function useOwnerLabel(rawRef: string): string | undefined {
   const ref = normaliseRef(rawRef) ?? rawRef;
   const { data } = useQuery({ ...principalsQueryOptions, select: (c) => c.ownerLabels?.get(ref) });
   return data;
+}
+
+/**
+ * Whom a sentence names, by the attributed-sender rule: a person's name, an agent's `@handle`, or the owner label of a
+ * Chief of Staff the viewer can't see. Undefined for nobody, and while it isn't known.
+ */
+export function useAttributedName(ref: string | null): string | undefined {
+  const { principal } = usePrincipal(ref ?? "");
+  const ownerLabel = useOwnerLabel(ref ?? "");
+  if (!principal) return ownerLabel;
+  return principal.kind === "human" ? visibleControls(principal.name) : `@${principal.handle}`;
 }
 
 /** For rendering mentions as plain text: the handle of a ref the cache knows. */

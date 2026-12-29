@@ -2,6 +2,7 @@ import {
   type CreatedProject,
   createdProjectSchema,
   type createProjectSchema,
+  fileCountSchema,
   lastChangesSchema,
   type Project,
   projectFolderPreviewSchema,
@@ -35,6 +36,14 @@ export const projectOptions = (id: string) =>
     queryFn: () => readProject(id),
   });
 
+/** The project after a delete sent at `since`: apart from what is kept or being read of it from before. */
+export const afterDeleteOptions = (id: string, since: string) =>
+  queryOptions({
+    queryKey: [...projectsKey, "after-delete", id, since],
+    queryFn: () => readProject(id),
+    gcTime: 0,
+  });
+
 /** When each project's files last changed. Asked apart from the list, because it waits for the drive. */
 export const lastChangesOptions = queryOptions({
   queryKey: [...projectsKey, "last-changes"],
@@ -61,6 +70,36 @@ export const updateProject = (
     method: "PATCH",
     body,
     schema: projectSchema,
+  });
+
+/** Both answer with the project once its agents have no access, or have it again. */
+export const archiveProject = (id: string): Promise<Project> =>
+  apiFetch(`/api/projects/${encodeURIComponent(id)}/archive`, {
+    method: "POST",
+    schema: projectSchema,
+  });
+export const restoreProject = (id: string): Promise<Project> =>
+  apiFetch(`/api/projects/${encodeURIComponent(id)}/restore`, {
+    method: "POST",
+    schema: projectSchema,
+  });
+
+/** Answers once the delete runs. How it ends is read from the project. `typed`: its name, as it was typed. */
+export const deleteProject = (id: string, typed: string): Promise<Project> =>
+  apiFetch(`/api/projects/${encodeURIComponent(id)}/delete`, {
+    method: "POST",
+    body: { name: typed },
+    schema: projectSchema,
+  });
+
+/** How many files an archived project has. Always asked again: it may have been restored in between. */
+export const fileCountOptions = (id: string) =>
+  queryOptions({
+    queryKey: [...projectsKey, "file-count", id],
+    queryFn: () =>
+      apiFetch(`/api/projects/${encodeURIComponent(id)}/file-count`, { schema: fileCountSchema }),
+    staleTime: 0,
+    gcTime: 0,
   });
 
 const agentPath = (id: string, ref: string) =>

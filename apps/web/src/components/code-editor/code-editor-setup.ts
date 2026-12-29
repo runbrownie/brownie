@@ -72,10 +72,14 @@ export function lineSeparatorFor(sep: string | undefined): Extension {
 }
 
 /** A read-only view (the Configuration page's Combined JSON): no edits, still focusable, selectable and announced as
- *  read-only. Reconfigured in place, never a remount, so the view keeps its scroll and selection. */
+ *  read-only, without a caret. Reconfigured in place, never a remount, so the view keeps its scroll and selection. */
 export function readOnlyFor(readOnly: boolean): Extension {
   return readOnly
-    ? [EditorState.readOnly.of(true), EditorView.contentAttributes.of({ "aria-readonly": "true" })]
+    ? [
+        EditorState.readOnly.of(true),
+        EditorView.contentAttributes.of({ "aria-readonly": "true" }),
+        EditorView.editorAttributes.of({ class: "cm-read-only" }),
+      ]
     : [];
 }
 
@@ -192,6 +196,8 @@ const theme = EditorView.theme({
   },
   ".cm-line": { padding: "0 12px 0 8px" },
   ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--signal)", borderLeftWidth: "2px" },
+  // It would say that the text takes typing.
+  "&.cm-read-only .cm-cursorLayer": { display: "none" },
   ".cm-selectionBackground, ::selection": { backgroundColor: selection },
   "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground": {
     backgroundColor: selection,

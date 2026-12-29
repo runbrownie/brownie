@@ -1,6 +1,8 @@
 import {
   createdProjectSchema,
   createProjectSchema,
+  deleteProjectSchema,
+  fileCountSchema,
   projectFolderPreviewSchema,
   projectSchema,
   projectsSchema,
@@ -68,6 +70,36 @@ export const projectsRoutes: FastifyPluginAsyncZod = async (app) => {
     "/api/projects/:id",
     { schema: { params: idParams, body: updateProjectSchema, ...answersProject } },
     (req) => app.projects.update(signedInActor(req), req.params.id, req.body),
+  );
+
+  app.post(
+    "/api/projects/:id/archive",
+    { schema: { params: idParams, ...answersProject } },
+    (req) => app.projects.archive(signedInActor(req), req.params.id),
+  );
+
+  app.post(
+    "/api/projects/:id/restore",
+    { schema: { params: idParams, ...answersProject } },
+    (req) => app.projects.restore(signedInActor(req), req.params.id),
+  );
+
+  // It answers once the delete runs. How that ends is read from the project, or from its absence.
+  app.post(
+    "/api/projects/:id/delete",
+    {
+      schema: { params: idParams, body: deleteProjectSchema, response: { 202: projectSchema } },
+    },
+    async (req, reply) =>
+      reply
+        .code(202)
+        .send(await app.projectDelete.start(signedInActor(req), req.params.id, req.body.name)),
+  );
+
+  app.get(
+    "/api/projects/:id/file-count",
+    { schema: { params: idParams, response: { 200: fileCountSchema } } },
+    (req) => app.projectDelete.countFiles(req.params.id),
   );
 
   app.put(

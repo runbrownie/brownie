@@ -1,9 +1,10 @@
 import { TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
+import { DelayedSpinner } from "@/components/delayed-spinner";
 import { Button } from "@/components/ui/button";
 import { useAgentSummary } from "@/features/agents/use-agent-summary";
 import { OpenRunnerLink } from "@/features/runners/runner-notice";
-import { DelayedSpinner, startingWords } from "./starting";
+import { startingWords } from "./starting";
 import { agentName, type BrowserUnsupported, useViewport } from "./viewport-context";
 
 /**

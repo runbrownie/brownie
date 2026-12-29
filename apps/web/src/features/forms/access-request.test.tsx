@@ -52,6 +52,7 @@ const access = (o: Partial<FormRequestView> = {}): FormRequestView => ({
   createdAt: today(11, 51),
   resolvedAt: null,
   resolvedBy: null,
+  deleting: null,
   ...o,
 });
 const resolvedAs = (o: Partial<FormRequestView>) =>

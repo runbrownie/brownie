@@ -23,6 +23,26 @@ type Reader = {
 };
 
 /**
+ * The ids of the agents assigned to a project that have access while it is live. Every Chief of Staff has it without
+ * being assigned, so none is here.
+ */
+export async function assignedAgents(db: Pick<Db, "select">, projectId: string): Promise<string[]> {
+  const rows = await db
+    .select({ id: agents.id })
+    .from(projectAgents)
+    .innerJoin(agents, eq(agents.id, projectAgents.agentId))
+    .where(
+      and(
+        eq(projectAgents.projectId, projectId),
+        liveAgent,
+        eq(agents.kind, "persistent"),
+        ne(agents.chiefOfStaff, true),
+      ),
+    );
+  return rows.map((r) => r.id);
+}
+
+/**
  * Projects spec §5: the notes about one project, to the agents concerned and to their sessions and spawned agents. Each
  * is a passive row of its own, so it wakes nobody. A mention is stored by ref and rendered for its reader at delivery.
  * Called once a change is made, so nothing here throws. The notes are written one change after the other, in the order
@@ -67,6 +87,18 @@ export class ProjectNotes {
     );
   }
 
+  archived(by: Actor, project: ProjectTold, agentIds: string[]): Promise<void> {
+    return this.#tell(project, agentIds, ({ folder, host }) =>
+      notices.projectArchived({ name: project.name, by: mentionOf(by.ref), folder, host }),
+    );
+  }
+
+  restored(by: Actor, project: ProjectTold, agentIds: string[]): Promise<void> {
+    return this.#tell(project, agentIds, ({ folder }) =>
+      notices.projectRestored({ name: project.name, by: mentionOf(by.ref), folder }),
+    );
+  }
+
   /**
    * A new name or description, to the agents assigned to the project. They are read in the drive's queue: until an add's
    * job is over, its agents have rows and may still lose them, and they must not hear of the project then (§2.4). So it
@@ -84,29 +116,13 @@ export class ProjectNotes {
         : { newDescription: project.description }),
     };
     try {
-      const ids = await this.d.acl.exclusive(() => this.#assigned(project.id));
+      const ids = await this.d.acl.exclusive(() => assignedAgents(this.d.db, project.id));
       await this.#tell(project, ids, (reader) =>
         notices.projectChanged({ ...change, folder: reader.folder }),
       );
     } catch (err) {
       this.d.log.warn({ err, project: project.id }, "Telling agents about a project failed");
     }
-  }
-
-  async #assigned(projectId: string): Promise<string[]> {
-    const rows = await this.d.db
-      .select({ id: agents.id })
-      .from(projectAgents)
-      .innerJoin(agents, eq(agents.id, projectAgents.agentId))
-      .where(
-        and(
-          eq(projectAgents.projectId, projectId),
-          liveAgent,
-          eq(agents.kind, "persistent"),
-          ne(agents.chiefOfStaff, true),
-        ),
-      );
-    return rows.map((r) => r.id);
   }
 
   #tell(project: ProjectTold, agentIds: string[], body: (reader: Reader) => string): Promise<void> {

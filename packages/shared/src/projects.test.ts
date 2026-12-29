@@ -5,6 +5,7 @@ import {
   needsRepair,
   PROJECT_DESCRIPTION_MAX,
   projectFolderPreviewSchema,
+  projectSchema,
   projectsSchema,
   shortList,
   updateProjectSchema,
@@ -21,14 +22,31 @@ const project = {
   blocked: false,
   createdBy: null,
   createdAt: "2026-12-27T00:00:00.000Z",
+  archived: null,
+  deletion: null,
 };
 
 describe("project shapes", () => {
   test("the list, with Everyone, and a created project parse whole", () => {
-    const list = { projects: [project], everyone: { blocked: true } };
+    const at = "2026-12-28T00:00:00.000Z";
+    const archived = [
+      { ...project, archived: { at, by: "u1" } },
+      { ...project, archived: { at, by: null }, deletion: { state: "stopped" } },
+      {
+        ...project,
+        archived: { at, by: "u1" },
+        deletion: { state: "running", startedAt: at, by: null },
+      },
+    ];
+    const list = { projects: [project], archived, everyone: { blocked: true } };
     expect(projectsSchema.parse(list)).toEqual(list);
     const created = { project: { ...project, createdBy: "u1" }, notAdded: ["a2"] };
     expect(createdProjectSchema.parse(created)).toEqual(created);
+  });
+
+  test("a running delete without its start is refused", () => {
+    const deletion = { state: "running", by: null };
+    expect(projectSchema.safeParse({ ...project, deletion }).success).toBe(false);
   });
 
   test("a new project needs a name and takes at most 100 agents", () => {

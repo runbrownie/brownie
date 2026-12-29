@@ -57,6 +57,9 @@ const ORG_TOOLS = [
   "update_project",
   "add_to_project",
   "remove_from_project",
+  "archive_project",
+  "restore_project",
+  "request_project_deletion",
 ];
 
 let t: Awaited<ReturnType<typeof makeTestApp>>;
@@ -198,6 +201,7 @@ test("a handler reached with a revoked caller row refuses with the sentence", as
     credentials: t.app.credentials,
     secrets: t.app.secrets,
     settings: t.app.teamSettings,
+    forms: t.app.forms,
     runners: t.app.runners,
     bus: t.app.bus,
     projects: t.app.projects,
@@ -1226,6 +1230,9 @@ test.each([
   ["update_project", { project: "Standing", name: "Renamed" }],
   ["add_to_project", { project: "Standing", agents: ["@plain"] }],
   ["remove_from_project", { project: "Standing", agent: "@dev-1" }],
+  ["archive_project", { project: "Standing" }],
+  ["restore_project", { project: "Standing" }],
+  ["request_project_deletion", { project: "Standing", reason: "Done." }],
 ])("a Chief of Staff of a disabled owner can't use %s", async (name, args) => {
   const snapshot = async () => ({
     credentials: await t.sql`select name from credentials order by name`,
@@ -1739,5 +1746,196 @@ describe("create_agent with projects", () => {
     expect(r.json.warnings).toContain(
       `@quoted was created, but couldn't be added to Ask ${mention} bnow 2. Add it with add_to_project.`,
     );
+  });
+});
+
+// Projects spec §7: a Chief of Staff's tools to archive, restore and ask to delete.
+describe("archive, restore and delete tools", () => {
+  const actionRows = () =>
+    t.db.select().from(schema.messages).where(eq(schema.messages.notice, "chat_action"));
+  /** A call as the Chief of Staff of "or", with the action lines it added. */
+  const acted = async (name: string, args: object) => {
+    const before = new Set((await actionRows()).map((r) => r.id));
+    const r = await call("chief-ok", name, args);
+    const lines = (await actionRows())
+      .filter((x) => !before.has(x.id))
+      .map((x) => {
+        const a = x.action as Record<string, unknown>;
+        return [a.verb, a.subjectKind, a.subject, a.failed];
+      });
+    return { ...r, lines };
+  };
+  const make = async (name: string) => {
+    const r = await call("chief-ok", "create_project", { name, agents: ["@dev-1"] });
+    expect(r.err, r.text).toBe(false);
+    const { id, folder } = await t.app.projects.findByName(name);
+    return { id, folder };
+  };
+  const stateOf = async (name: string) => {
+    const p = await t.app.projects.findByName(name);
+    return p.archived ? "archived" : "live";
+  };
+  const partlyDelete = (id: string) =>
+    t.db
+      .update(schema.projects)
+      .set({ deleteStartedAt: new Date() })
+      .where(eq(schema.projects.id, id));
+  const requests = () =>
+    t.db.select().from(schema.formRequests).where(eq(schema.formRequests.kind, "delete_project"));
+  /** The drive refuses every list of this folder while `run` runs. */
+  const refusing = async <T>(folder: string, run: () => Promise<T>) => {
+    const real = t.drive.setAcl.bind(t.drive);
+    const spy = vi.spyOn(t.drive, "setAcl").mockImplementation(async (p, entries) => {
+      if (p === projectFolder(folder)) throw new DriveError(500, "internal", "no");
+      return real(p, entries);
+    });
+    try {
+      return await run();
+    } finally {
+      spy.mockRestore();
+    }
+  };
+
+  test("archiving and restoring answer the project, with one line each and none when it is so already", async () => {
+    await make("Ember");
+
+    const archived = await acted("archive_project", { project: " EMBER " });
+    expect(archived.json).toMatchObject({
+      name: "Ember",
+      agents: [`<@${(await row("dev-1")).ref}|dev-1>`],
+    });
+    expect(archived.lines).toEqual([["project_archived", "project", "Ember", false]]);
+    expect(await stateOf("Ember")).toBe("archived");
+    const again = await acted("archive_project", { project: "Ember" });
+    expect([again.err, again.lines]).toEqual([false, []]);
+
+    const restored = await acted("restore_project", { project: "ember" });
+    expect(restored.json).toMatchObject({ name: "Ember" });
+    expect(restored.lines).toEqual([["project_restored", "project", "Ember", false]]);
+    expect(await stateOf("Ember")).toBe("live");
+    const live = await acted("restore_project", { project: "Ember" });
+    expect([live.err, live.lines]).toEqual([false, []]);
+  });
+
+  test.each([
+    ["archive_project", "project_archived"],
+    ["restore_project", "project_restored"],
+  ])("%s of a name nobody has is refused, and its line names nothing", async (tool, verb) => {
+    const r = await acted(tool, { project: "Nowhere" });
+    expect([r.err, r.text]).toEqual([true, "No project named Nowhere."]);
+    expect(r.lines).toEqual([[verb, "project", "", true]]);
+  });
+
+  test("an archive or a restore the drive refuses is an error, with a failed line that names the project", async () => {
+    const { folder } = await make("Flint");
+
+    const archive = await refusing(folder, () => acted("archive_project", { project: "flint" }));
+    expect([archive.err, archive.text]).toEqual([true, "Couldn't archive Flint. Try again."]);
+    expect(archive.lines).toEqual([["project_archived", "project", "Flint", true]]);
+    expect(await stateOf("Flint")).toBe("live");
+
+    await call("chief-ok", "archive_project", { project: "Flint" });
+    const restore = await refusing(folder, () => acted("restore_project", { project: "flint" }));
+    expect([restore.err, restore.text]).toEqual([true, "Couldn't restore Flint. Try again."]);
+    expect(restore.lines).toEqual([["project_restored", "project", "Flint", true]]);
+    expect(await stateOf("Flint")).toBe("archived");
+  });
+
+  test("a partly deleted project can't be restored, and the line names it", async () => {
+    const { id } = await make("Garnet");
+    await call("chief-ok", "archive_project", { project: "Garnet" });
+    await partlyDelete(id);
+
+    const r = await acted("restore_project", { project: "garnet" });
+    expect([r.err, r.text]).toEqual([
+      true,
+      "Garnet was partly deleted, so it can't be restored. Delete it again to finish.",
+    ]);
+    expect(r.lines).toEqual([["project_restored", "project", "Garnet", true]]);
+  });
+
+  test("asking to delete an archived project answers who was asked, and records no line", async () => {
+    await make("Hazel");
+    await call("chief-ok", "archive_project", { project: "Hazel" });
+    const [{ name } = { name: "" }] = await t.sql<{ name: string }[]>`
+      select u.name from users u join principals p on p.id = u.id where p.handle = 'or'`;
+
+    const before = (await actionRows()).length;
+    const r = await callTool(url, tok["chief-ok"] as string, "request_project_deletion", {
+      project: "hazel",
+      reason: "We are done.",
+    });
+
+    const asked = (await requests()).filter((x) => x.projectName === "Hazel");
+    expect(asked).toMatchObject([{ reason: "We are done.", state: "open" }]);
+    expect([r.isError === true, r.content[0]?.text]).toEqual([
+      false,
+      `Asked ${name} to delete the project Hazel (request ${asked[0]?.id}). You get a notice with the answer; you can keep working.`,
+    ]);
+    expect(await actionRows()).toHaveLength(before);
+
+    const again = await acted("request_project_deletion", { project: "Hazel", reason: "Again." });
+    expect([again.err, again.text]).toEqual([
+      true,
+      `You already asked to delete Hazel; wait for the answer (request ${asked[0]?.id}).`,
+    ]);
+    expect(again.lines).toEqual([]);
+  });
+
+  test.each([
+    ["live", "Iris", "Iris isn't archived. Archive it first."],
+    ["missing", "Nowhere", "No project named Nowhere."],
+    [
+      "partly deleted",
+      "Jasper",
+      "Jasper is partly deleted. Your person can finish it on the Projects page.",
+    ],
+  ])("asking to delete a %s project is refused and stores nothing", async (state, name, said) => {
+    if (state !== "missing") {
+      const { id } = await make(name);
+      if (state === "partly deleted") {
+        await call("chief-ok", "archive_project", { project: name });
+        await partlyDelete(id);
+      }
+    }
+    const before = (await requests()).length;
+
+    const r = await acted("request_project_deletion", { project: name, reason: "Done." });
+
+    expect([r.err, r.text]).toEqual([true, said]);
+    expect(r.lines).toEqual([]);
+    expect(await requests()).toHaveLength(before);
+  });
+
+  test("a plain agent and a Chief of Staff of a disabled owner learn nothing about which projects exist", async () => {
+    await make("Kelp");
+    const { id } = await make("Larch");
+    await make("Moss");
+    for (const name of ["Larch", "Moss"])
+      await call("chief-ok", "archive_project", { project: name });
+    await partlyDelete(id);
+    const before = [await t.app.projects.list(), await requests()];
+
+    for (const tool of ["archive_project", "restore_project", "request_project_deletion"]) {
+      const answers = async (who: string) =>
+        Promise.all(
+          ["Kelp", "Larch", "Moss", "Nowhere"].map(async (project) => {
+            const args = tool === "request_project_deletion" ? { reason: "x" } : {};
+            const r = await mcpCall(url, tok[who] as string, "tools/call", {
+              name: tool,
+              arguments: { project, ...args },
+            });
+            return JSON.stringify(r.json.result ?? r.json.error);
+          }),
+        );
+      for (const who of ["plain", "hr-bot"]) {
+        const all = await answers(who);
+        expect(new Set(all).size, `${who} ${tool}`).toBe(1);
+        expect(all[0], `${who} ${tool}`).toContain(
+          who === "plain" ? `Tool ${tool} not found` : `${tool} isn't available to this agent.`,
+        );
+      }
+    }
+    expect([await t.app.projects.list(), await requests()]).toEqual(before);
   });
 });

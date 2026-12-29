@@ -1,5 +1,6 @@
 import {
   answerBodySchema,
+  approveBodySchema,
   declineBodySchema,
   formPickerFeedSchema,
   formRequestResponseSchema,
@@ -62,16 +63,28 @@ export const formRequestsRoutes: FastifyPluginAsyncZod = async (app) => {
     }),
   );
 
-  // Spec §5.3: approving an access request; no body. A blocker is 409 cannot_approve and the request stays open.
+  // Spec §5.3: approving an access request needs no body. A blocker is 409 cannot_approve and the request stays open.
+  // Projects spec §7: approving a request to delete a project takes the project's typed name, and starts the delete.
   app.post(
     "/api/form-requests/:id/approve",
-    { schema: { params: idParams, response: { 200: formRequestResponseSchema } } },
-    async (req) => ({
-      request: await app.forms.approve(
-        { id: signedInUser(req).id, actor: signedInActor(req) },
-        req.params.id,
-      ),
-    }),
+    {
+      schema: {
+        params: idParams,
+        body: approveBodySchema,
+        response: { 200: formRequestResponseSchema },
+      },
+    },
+    async (req) => {
+      const user = { id: signedInUser(req).id, actor: signedInActor(req) };
+      const { id } = req.params;
+      const { kind } = await app.forms.forAddressee(user.id, id);
+      return {
+        request:
+          kind === "delete_project"
+            ? await app.forms.approveDeletion(user, id, req.body?.name ?? "")
+            : await app.forms.approve(user, id),
+      };
+    },
   );
 
   // Spec §9.4, §9.7: an optional note (over 500 characters is a 400). A request that's no longer open (or past its 24

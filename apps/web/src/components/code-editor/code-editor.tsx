@@ -185,6 +185,9 @@ const CodeEditor = forwardRef<CodeEditorHandle, Props>(function CodeEditor(props
       parent,
       state: stateFor(key),
       dispatchTransactions(trs, v) {
+        // Not every command checks `readOnly` (Markdown's Enter and Backspace, undoSelection), and an undo skips a
+        // state's change filters, so edits are refused here. An outside `value` comes as a new state, not through here.
+        if (v.state.readOnly && trs.some((tr) => tr.docChanged)) return;
         v.update(trs);
         latest.current.props.states.set(shownKey.current, v.state);
       },

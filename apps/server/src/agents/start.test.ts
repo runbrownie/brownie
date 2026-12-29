@@ -20,6 +20,7 @@ import { type AgentRecord, agentRecords } from "../principals/principal-store.ts
 import { SYSTEM } from "../principals/viewer.ts";
 import { ProjectNotes } from "../projects/project-notes.ts";
 import { ProjectService } from "../projects/project-service.ts";
+import { ProjectWrites } from "../projects/project-writes.ts";
 import { thisMachineTestRunners } from "../runners/testing/this-machine.ts";
 import { createTestDb } from "../test/helpers.ts";
 import { hostOnlyLibrary, writeHostSkill } from "../test/library.ts";
@@ -645,7 +646,15 @@ test("an agent whose adding failed reads of no project at its next start, and ge
     place: async () => ({ driveRoot: "/drive", host: false }),
     log,
   });
-  const service = new ProjectService({ db: t.db, acl, drive, notes, log });
+  const service = new ProjectService({
+    db: t.db,
+    acl,
+    drive,
+    notes,
+    deleting: () => undefined,
+    writes: new ProjectWrites({}),
+    log,
+  });
   const by = {
     kind: "agent",
     id: agent.id,
@@ -671,6 +680,18 @@ test("an agent whose adding failed reads of no project at its next start, and ge
   await prepareStart(agent, { agentToken: "tok" });
   expect(md(agent)).toContain("the project Website");
   expect(await told()).toHaveLength(1);
+});
+
+test("an archived project isn't in the instructions of its agent or of a Chief of Staff", async () => {
+  await seedProject("Brownie", [agent.id]);
+  const chief = await seedAgent({ yaml: LEAD_YAML });
+  await t.sql`update agents set chief_of_staff = true where id = ${chief.id}`;
+  await t.sql`update projects set archived_at = now()`;
+  for (const a of [agent, await reload(chief.id)]) {
+    await prepareStart(a, { agentToken: "tok" });
+    expect(sharedBlockOf(md(a))).toContain("/shared/everyone/");
+    expect(md(a)).not.toMatch(/project Brownie|shared\/brownie/);
+  }
 });
 
 test("a session reads about its agent's projects", async () => {

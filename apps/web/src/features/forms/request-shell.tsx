@@ -8,7 +8,9 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import type { LucideIcon } from "lucide-react";
 import {
+  type FocusEvent,
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -26,17 +28,18 @@ import { agentIndex } from "@/features/agents/use-agent-index";
 import { usePrincipalLookup } from "@/features/principals/use-principal";
 import { agentsListQueryOptions } from "@/features/session/api";
 import { formatClockTime } from "@/features/session/format";
+import { isCoarsePointer } from "@/lib/send-key";
 import { cn } from "@/lib/utils";
 import type { CardState, NotOpen } from "./form-request-state";
 import { secretReceivers } from "./form-request-state";
 
-/** The polite region's word for a resolved view: an access request says its outcome's own words (spec §5.6). */
+/** The polite region's word for a resolved view: a request that is approved says its outcome's own words (spec §5.6). */
 export const stateWord = (v: FormRequestView) =>
   v.state === "open"
     ? ""
-    : v.kind === "access"
-      ? accessOutcomeWord(v.state, v.outcome)
-      : formStateWord(v.state);
+    : v.kind === "form"
+      ? formStateWord(v.state)
+      : accessOutcomeWord(v.state, v.outcome);
 
 export const at = (iso: string | null | undefined) => (iso ? formatClockTime(iso, new Date()) : "");
 
@@ -76,7 +79,7 @@ export function SwapLabel({
 }: {
   busy: boolean;
   idle: string;
-  pending: string;
+  pending: ReactNode;
 }) {
   const hide = (off: boolean) =>
     cn(
@@ -102,6 +105,30 @@ export const NOTE = "text-[0.8125rem] text-muted-foreground";
 export const SCROLL_MARGIN = "scroll-mb-[calc(var(--composer-h,0px)+1rem)]";
 
 export const CONTROL = "pointer-coarse:h-10";
+
+/**
+ * Spec §9.8: on a phone, a focused field scrolls into view above the keyboard and the composer (its scroll margin),
+ * and again when the visual viewport resizes (the keyboard opening) while focus is in the card. One listener per card.
+ * Answers what the card does when something in it takes the focus.
+ */
+export function useFieldInView(
+  formRef: RefObject<HTMLFormElement | null>,
+): (e: FocusEvent<HTMLFormElement>) => void {
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const lift = () => {
+      const el = document.activeElement;
+      if (isCoarsePointer() && el instanceof HTMLElement && formRef.current?.contains(el))
+        el.scrollIntoView?.({ block: "nearest" });
+    };
+    vv.addEventListener("resize", lift);
+    return () => vv.removeEventListener("resize", lift);
+  }, [formRef]);
+  return useCallback((e) => {
+    if (isCoarsePointer()) (e.target as HTMLElement).scrollIntoView?.({ block: "nearest" });
+  }, []);
+}
 
 export function OpenUntil({ at: iso }: { at: string }) {
   return (

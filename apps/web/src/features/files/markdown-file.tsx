@@ -14,15 +14,17 @@ const MARKDOWN_PATH = /\.(?:md|markdown|mdx)$/i;
 
 export const isMarkdownPath = (path: string): boolean => MARKDOWN_PATH.test(path);
 
-/** Links and images of a document at `from`, resolved inside the root: a link opens in the browser, an image
- *  loads from the root's raw path (signed where it renders). Anything that escapes the root or isn't a path is null (inert). */
-function rootLinks(root: FileRoot, from: string): MarkdownLinks {
+/** Links and images of a document at `from`, resolved inside the root: a link opens in the browser, an image loads from
+ *  the root's raw path (signed where it renders). Anything that escapes the root or isn't a path is null (inert), and
+ *  so is every image of a root that is `shut`. */
+function rootLinks(root: FileRoot, from: string, shut: boolean): MarkdownLinks {
   return {
     link(href) {
       const r = resolveRelative(from, href);
       return r ? root.href(r.path) : null;
     },
     image(src) {
+      if (shut) return null;
       const r = resolveRelative(from, src);
       return r ? root.rawPath(r.path) : null;
     },
@@ -57,11 +59,14 @@ export function MarkdownFile({
   strip,
   forceSource,
   readOnly = false,
+  shut = false,
 }: {
   path: string;
   text: string;
   /** Shown read-only: it opens as read-only files do, whatever the root can save. */
   readOnly?: boolean;
+  /** The root's files are gone or going: no image is asked for. */
+  shut?: boolean;
   /** The Source body (ReadOnlyTextFile's CodeSurface or the editable one). */
   source: ReactNode;
   /** The file's FileStrip, given the toggle for its actions slot. */
@@ -104,7 +109,7 @@ export function MarkdownFile({
       {view === "rendered" ? (
         // `relative`: a mention's sr-only text is held here, never stretching the page (#210).
         <div className="relative min-h-0 flex-1 overflow-y-auto pt-3 pb-2">
-          <RenderedMarkdown path={path} text={text} />
+          <RenderedMarkdown path={path} text={text} shut={shut} />
         </div>
       ) : (
         source
@@ -119,14 +124,16 @@ export function RenderedMarkdown({
   path,
   text,
   hookCount = 0,
+  shut = false,
 }: {
   path: string;
   text: string;
   /** A skill's hooks, which its page shows in full above: the `hooks` key says how many instead of its JSON. */
   hookCount?: number;
+  shut?: boolean;
 }) {
   const root = useFileRoot();
-  const links = useMemo(() => rootLinks(root, path), [root, path]);
+  const links = useMemo(() => rootLinks(root, path, shut), [root, path, shut]);
   const { rows, body } = useMemo(() => splitFrontmatter(text), [text]);
   // Markdown strips hidden content only when given a sink, which its plugin writes while parsing; it is never
   // read here (the counts shown come from `countHidden`). A new one per body keeps it this body's own, so no

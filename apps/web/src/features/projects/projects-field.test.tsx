@@ -22,10 +22,13 @@ const project = (folder: string, over: Partial<Project> = {}): Project => ({
   blocked: false,
   createdBy: null,
   createdAt: "2026-12-10T10:00:00.000Z",
+  archived: null,
+  deletion: null,
   ...over,
 });
 const FOLDERS = ["brownie", "mindmount", "radar", "shop", "site"];
-const answer = (projects: Project[]) => () => json({ projects, everyone: { blocked: false } });
+const answer = (projects: Project[]) => () =>
+  json({ projects, archived: [], everyone: { blocked: false } });
 
 type Props = Partial<ComponentProps<typeof ProjectsField>>;
 function Field({ start = [], onChange, ...p }: Props & { start?: string[] }) {
@@ -78,7 +81,7 @@ test("a list that can't be loaded says so, and Retry loads it and leaves the foc
     () =>
       fail
         ? json({ error: { code: "internal", message: "x" } }, 500)
-        : json({ projects: [project("brownie")], everyone: { blocked: false } }),
+        : json({ projects: [project("brownie")], archived: [], everyone: { blocked: false } }),
     { handle: "dev" },
   );
   const field = await group();

@@ -934,6 +934,33 @@ describe("a write that times out", () => {
     expect(tries.count).toBe(0);
   });
 
+  test("whoever waits for the folder is told as soon as the signal aborts, also while the queue is held up", async () => {
+    const { drive, acl, pass } = setup();
+    const p = await project();
+    await acl.attempt([job(p)]);
+    const release = drive.hold("setAcl", p.path);
+    const held = acl.attempt([job(p)]);
+    const wait = () => {
+      const stop = new AbortController();
+      const waiting = acl.whenSettled(p.id, { signal: stop.signal });
+      stop.abort(new Error("enough"));
+      return waiting;
+    };
+    await expect(wait()).rejects.toThrow("enough");
+    await timeouts(drive, held);
+    await pass(1000);
+    await expect(wait()).rejects.toThrow("enough");
+    // It waits for the second write, and the abort ends that too.
+    const stop = new AbortController();
+    const waiting = expect(acl.whenSettled(p.id, { signal: stop.signal })).rejects.toThrow(
+      "enough",
+    );
+    for (let i = 0; i < 20; i++) await t.sql`select 1`;
+    stop.abort(new Error("enough"));
+    await waiting;
+    release();
+  });
+
   test("while adding an agent, and lands after the add was undone and repaired, leaves the agent off the list", async () => {
     const { drive, acl, pass } = setup();
     const [a, b] = [await agent(), await agent()];
@@ -2603,6 +2630,26 @@ describe("a folder that isn't at its place", () => {
       await pass(MINUTE);
       expect(acl.blocked(id)).toBe(false);
       expect(changes).toHaveLength(2);
+    });
+
+    test("nobody waits for the folder to settle while it is, or once it is", async () => {
+      const { acl, id, block, unblock, run } = await watched("a project");
+      await acl.syncAll();
+      const waiting = expect(acl.whenSettled(id)).rejects.toBeInstanceOf(FolderBlockedError);
+      for (let i = 0; i < 20; i++) await t.sql`select 1`;
+      await block();
+      await run();
+      await waiting;
+      await expect(acl.whenSettled(id)).rejects.toBeInstanceOf(FolderBlockedError);
+
+      await unblock();
+      await run();
+      const settled = vi.fn();
+      const again = acl.whenSettled(id).then(settled);
+      for (let i = 0; i < 20; i++) await t.sql`select 1`;
+      expect(settled).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(MINUTE);
+      await again;
     });
 
     test("a project that a failed `exclusive` takes away again isn't", async () => {

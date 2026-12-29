@@ -22,10 +22,14 @@ export type ProjectEdit = {
 /** `done` ends the save; `held` is the field that had the focus when it was sent. */
 export type SaveFailed = (err: unknown, done: () => void, held: HTMLElement | null) => void;
 
-/** Whether the details panel shows its form, and saves it. It outlives the panel: closing that only hides the form. */
-export function useProjectEdit(id: string, panel: ProjectPanel): ProjectEdit {
+/**
+ * Whether the details panel shows its form, and saves it. It outlives the panel: closing that only hides the form. An
+ * archived project's shows only while something is typed in it.
+ */
+export function useProjectEdit(id: string, panel: ProjectPanel, archived: boolean): ProjectEdit {
   // What was typed on an earlier visit is shown again.
   const [editing, setEditing] = useState(() => hasDraft(editDraftKey(id)));
+  if (archived && editing && !hasDraft(editDraftKey(id))) setEditing(false);
   // By project, as the page can change which one it shows while a save is on its way.
   const inFlight = useRef(new Set<string>());
   const [, setSaves] = useState(0);

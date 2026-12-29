@@ -16,7 +16,15 @@ const refs: Record<string, string> = {};
 
 const WARNING =
   "Some agents with access run on a Host runner. Other agents on that machine can open these files too.";
-const WRITE_TOOLS = ["create_project", "update_project", "add_to_project", "remove_from_project"];
+const WRITE_TOOLS = [
+  "create_project",
+  "update_project",
+  "add_to_project",
+  "remove_from_project",
+  "archive_project",
+  "restore_project",
+  "request_project_deletion",
+];
 
 /** An agent and its token. `under` makes it a session or a spawned agent of that agent. */
 async function agent(
@@ -42,7 +50,10 @@ async function agent(
 const list = async (who: string) => {
   const r = await callTool(url, tok[who] as string, "list_projects", {});
   expect(r.isError).not.toBe(true);
-  return JSON.parse(r.content[0]?.text ?? "") as { projects: Record<string, unknown>[] };
+  return JSON.parse(r.content[0]?.text ?? "") as {
+    projects: Record<string, unknown>[];
+    archived?: { name: string; day: string }[];
+  };
 };
 const toolsOf = async (who: string) =>
   (await mcpCall(url, tok[who] as string, "tools/list", {})).json.result.tools as {
@@ -97,7 +108,7 @@ describe("list_projects", () => {
     for (const who of ["dev", "other", "dev-session", "dev-spawned", "chief", "chief-gone"]) {
       const found = (await toolsOf(who)).find((x) => x.name === "list_projects");
       expect(found?.description, who).toBe(
-        "List the projects you're assigned to, with each one's folder. A Chief of Staff gets every live project.",
+        "List the projects you're assigned to, with each one's folder. A Chief of Staff gets every live project, and also the archived projects.",
       );
     }
   });
@@ -155,6 +166,19 @@ describe("list_projects", () => {
       warnings: [WARNING],
     });
     expect(projects[2]).toMatchObject({ agents: [], warnings: [WARNING] });
+  });
+
+  test("only a Chief of Staff of an enabled owner gets the archived projects, by name and day", async () => {
+    const [old] = await t.db
+      .select({ at: schema.projects.archivedAt })
+      .from(schema.projects)
+      .where(eq(schema.projects.name, "Old"));
+    expect((await list("chief")).archived).toEqual([
+      { name: "Old", day: old?.at?.toISOString().slice(0, 10) },
+    ]);
+    // `dev` is assigned to it, and `chief-gone` has a disabled owner.
+    for (const who of ["dev", "dev-session", "dev-spawned", "other", "chief-spawned", "chief-gone"])
+      expect(Object.keys(await list(who)), who).toEqual(["projects"]);
   });
 
   test("what a Chief of Staff spawned gets every project, without their agents", async () => {

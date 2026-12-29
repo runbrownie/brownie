@@ -323,7 +323,7 @@ The file count leaves out `.brownie`, and a delete removes it with the folder. A
 - If the delete fails, `approving_since` is cleared and the request is open again. Boot clears any that a crash left.
 - **The card while the delete runs** (D): the field and both buttons give way to "Deleting… · started 11:53 by Or", on every device, after a reload and in the Inbox. If the delete stops, the card is open again with "Couldn't delete Brownie. Try again." above its buttons.
 - In step 4 the request being approved becomes approved, and the project's other open requests are withdrawn.
-- Restoring a project withdraws its open requests in the same transaction.
+- Restoring a project withdraws its open requests once its list is written, in the same queue job, because a restore whose list fails is undone. If the server stops in between, approving finds the project live, deletes nothing and withdraws the request (TL). Archiving it again withdraws what is still open from before.
 
 ## 8. PR 6: earlier versions and deleted files
 

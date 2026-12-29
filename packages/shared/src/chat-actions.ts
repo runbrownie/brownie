@@ -49,6 +49,8 @@ export const ACTION_VERBS = [
   "project_updated",
   "project_agents_added",
   "project_agents_removed",
+  "project_archived",
+  "project_restored",
 ] as const;
 export type ActionVerb = (typeof ACTION_VERBS)[number];
 

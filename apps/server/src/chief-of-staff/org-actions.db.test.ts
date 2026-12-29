@@ -618,6 +618,7 @@ const RECORDS_NO_ROW: Record<string, string> = {
   request_handoff: "speech: a message to the human",
   request_form: "speech: a question to its owner, answered in the Inbox",
   request_access: "speech: a question to its owner, answered in the Inbox",
+  request_project_deletion: "speech: a question to its owner, answered in the Inbox",
   comment_task: "speech: a comment on a task's thread",
 };
 
@@ -912,6 +913,36 @@ test("a folder source whose name holds a bidi override is stored without it, on 
   expect(removed.map((r) => r.action)).toMatchObject([
     { verb: "source_removed", subject: "evilfdp.sh" },
   ]);
+});
+
+// Projects spec §7: an archived project has a page, so a line still links to it.
+test("a project a line names exists while it is live or archived, and not once its delete has started", async () => {
+  const states = ["Live", "Shelved", "Halfway", "Removed"] as const;
+  const stored = await t.db
+    .insert(schema.projects)
+    .values(
+      states.map((name) => ({
+        name: `Line ${name}`,
+        nameKey: `line ${name.toLowerCase()}`,
+        folder: `line-${name.toLowerCase()}`,
+        createdBy: ownerId,
+        ...(name === "Live" ? {} : { archivedAt: new Date() }),
+        ...(name === "Halfway" ? { deleteStartedAt: new Date() } : {}),
+      })),
+    )
+    .returning({ id: schema.projects.id, name: schema.projects.name });
+  await t.db.delete(schema.projects).where(eq(schema.projects.name, "Line Removed"));
+  const byId = stored.map((p) => ({
+    subjectKind: "project" as const,
+    subject: p.name,
+    projectId: p.id,
+  }));
+  // A row stored without the id is found by its name.
+  const byName = stored.map((p) => ({ subjectKind: "project" as const, subject: p.name }));
+  for (const lines of [byId, byName]) {
+    const exists = await existingSubjects(t.db, { kind: "human", userId: ownerId }, lines);
+    expect(lines.map((l) => exists(l))).toEqual([true, true, false, false]);
+  }
 });
 
 // The rows of one write share its instant; the chat orders rows at one place by (instant, id), so the stored instants

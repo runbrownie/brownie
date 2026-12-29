@@ -27,6 +27,8 @@ import {
 } from "@/features/principals/api";
 import { profilesQueryOptions } from "@/features/profiles/api";
 import { projectFilesKey, projectsKey } from "@/features/projects/api";
+import { DeleteProjectHost } from "@/features/projects/delete-project-dialog";
+import { DeleteWatch } from "@/features/projects/delete-watch";
 import { summaryFromAgentsList } from "@/features/session/api";
 import { invalidateCommands } from "@/features/session/commands";
 import { dropUploadsExcept } from "@/features/session/uploads";
@@ -352,6 +354,8 @@ function AppLayout() {
           <RestartConfirmHost />
           <ArchiveConfirmHost />
           <DeleteConfirmHost />
+          <DeleteProjectHost />
+          <DeleteWatch />
           <AddToHomeDrawer />
           <EmbeddedUnread />
         </SidebarProvider>

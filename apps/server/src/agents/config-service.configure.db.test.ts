@@ -18,6 +18,7 @@ import { agentActor } from "../principals/agent-actor.ts";
 import { agentRecords } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { ProjectService } from "../projects/project-service.ts";
+import { ProjectWrites } from "../projects/project-writes.ts";
 import { seedTestUser } from "../test/principals.ts";
 import { ConfigChanges, dbConfigChangeAgents } from "./config-changes.ts";
 import { ConfigResolver } from "./config-resolver.ts";
@@ -124,7 +125,15 @@ beforeAll(async () => {
     db: h.db,
     acl,
     drive: h.drive,
-    notes: { added: async () => {}, removed: async () => {}, changed: async () => {} },
+    notes: {
+      added: async () => {},
+      removed: async () => {},
+      changed: async () => {},
+      archived: async () => {},
+      restored: async () => {},
+    },
+    deleting: () => undefined,
+    writes: new ProjectWrites({}),
     log: { warn: () => {}, error: () => {} },
   });
   cfg = new ConfigService({

@@ -9,7 +9,7 @@ import { CONFIG_PAGE_COPY } from "@/features/config/messages";
 import { DiskNote } from "@/features/files/disk-note";
 import { FileStrip } from "@/features/files/file-strip";
 import { filesUnavailable, UnavailableNotice } from "@/features/files/files-unavailable";
-import { EveryoneNote } from "@/features/files/generated-note";
+import { ArchivedNote, EveryoneNote, NO_CHANGES_ID } from "@/features/files/generated-note";
 import { isMarkdownPath, MarkdownFile } from "@/features/files/markdown-file";
 import { Pane } from "@/features/files/pane";
 import { PathStrip } from "@/features/files/path-strip";
@@ -36,6 +36,7 @@ export function EditableTextFile({
   query,
   d,
   drill,
+  shut,
   fallback,
 }: {
   path: string;
@@ -46,6 +47,8 @@ export function EditableTextFile({
   /** The path's draft, seeded from `text` once. */
   d: ReturnType<typeof useFileDraft>;
   drill: boolean;
+  /** The root's files are gone or going: only the text held here is left, and the disk isn't asked. */
+  shut: boolean;
   /** What the query's current answer shows when it isn't text and nothing needs the editor. */
   fallback: ReactNode;
 }) {
@@ -78,7 +81,10 @@ export function EditableTextFile({
       return focusTarget();
     },
   };
+  // Its project was archived, or is gone or going: what was typed can be read, copied and discarded, until a restore.
+  const held = root.readOnly === "archived";
   const save = () => {
+    if (held) return;
     focusEditor();
     return d.save();
   };
@@ -91,7 +97,7 @@ export function EditableTextFile({
     focusEditor();
     return d.overwrite();
   };
-  const unavailable = filesUnavailable(query.error);
+  const unavailable = shut ? undefined : filesUnavailable(query.error);
   // The strip and the disk note stay above the body in either view.
   const strip = (actions: ReactNode) => (
     <>
@@ -101,7 +107,7 @@ export function EditableTextFile({
         nameId={nameId}
         size={file.size}
         modifiedAt={file.modifiedAt}
-        download={root.rawPath(path, true)}
+        {...(shut ? {} : { download: root.rawPath(path, true) })}
         runsCode={file.executable === true}
         actions={actions}
       />
@@ -109,15 +115,20 @@ export function EditableTextFile({
       {query.data?.readOnly === "link" && (
         <EveryoneNote what="file" path={query.data.everyonePath ?? ""} />
       )}
-      <DiskNote
-        query={query}
-        baseHash={d.draft.baseHash}
-        dirty={d.dirty}
-        busy={d.busy}
-        conflict={d.conflict}
-        onReload={() => void reload()}
-        onOverwrite={() => void overwrite()}
-      />
+      {!shut && (
+        <>
+          <ArchivedNote />
+          <DiskNote
+            query={query}
+            baseHash={d.draft.baseHash}
+            dirty={d.dirty}
+            busy={d.busy}
+            conflict={d.conflict}
+            onReload={() => void reload()}
+            onOverwrite={() => void overwrite()}
+          />
+        </>
+      )}
     </>
   );
   // The editor fills what the strip, note and footer leave; its own scroller keeps the cursor in view. In
@@ -136,6 +147,7 @@ export function EditableTextFile({
         fileKey={path}
         states={states}
         diagnostics={NO_DIAGNOSTICS}
+        readOnly={held}
         wrap
         lineSeparator={lineSeparator}
       />
@@ -148,7 +160,13 @@ export function EditableTextFile({
         {unavailable && <UnavailableNotice error={unavailable} />}
       </div>
       {isMarkdownPath(path) ? (
-        <MarkdownFile path={path} text={d.draft.content} strip={strip} source={source} />
+        <MarkdownFile
+          path={path}
+          text={d.draft.content}
+          strip={strip}
+          source={source}
+          shut={shut}
+        />
       ) : (
         <>
           {strip(null)}
@@ -165,7 +183,8 @@ export function EditableTextFile({
         consequence={d.bar.consequence}
         outcome={d.bar.outcome}
         outcomeKey={d.bar.outcomeKey}
-        canSave={d.dirty && !d.busy}
+        canSave={d.dirty && !d.busy && !held}
+        heldBy={held ? NO_CHANGES_ID : undefined}
         onSave={() => void save()}
         onDiscard={() => {
           d.discard();

@@ -226,9 +226,12 @@ function AdaptiveMenuContent({
           onInteractOutside={onInteractOutside}
           onPointerDownOutside={onPointerDownOutside}
         >
-          <DrawerTitle className="px-4 pt-1 pb-2 font-sans text-sm font-normal tracking-normal text-muted-foreground line-clamp-1">
-            {title}
-          </DrawerTitle>
+          {/* The padding is the box's: in the title's own, a clamped name's next line would show. */}
+          <div className="shrink-0 px-4 pt-1 pb-2">
+            <DrawerTitle className="font-sans text-sm font-normal tracking-normal text-muted-foreground line-clamp-1">
+              {title}
+            </DrawerTitle>
+          </div>
           <div data-slot="adaptive-menu-items" className="flex min-h-0 flex-col overflow-y-auto">
             {children}
           </div>

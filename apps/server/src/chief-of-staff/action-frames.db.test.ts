@@ -381,10 +381,10 @@ test("a project's rows and its owner's frames carry its id, through a rename and
   expect(orgActions(mine).map((f) => [f.action, f.subject, f.projectId])).toEqual(wanted);
   expect(orgActions(theirs)).toEqual([]);
 
-  // Archived, the first one is gone from its own rows only.
+  // Its delete started, the first one is gone from its own rows only.
   await t.db
     .update(schema.projects)
-    .set({ archivedAt: new Date() })
+    .set({ archivedAt: new Date(), deleteStartedAt: new Date() })
     .where(eq(schema.projects.id, first));
   expect((await projectRows()).entries.slice(-5).map((e) => e.subjectExists)).toEqual([
     false,

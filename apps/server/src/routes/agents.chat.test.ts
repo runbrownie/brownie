@@ -888,6 +888,7 @@ describe("I1 §6.3: the chat thread", () => {
         answers: null,
         declineNote: null,
         resolvedBy: null,
+        deleting: null,
         createdAt: at(2).replace("Z", "000Z"),
         resolvedAt: new Date(Date.parse(at(2)) + 24 * 60 * 60 * 1000)
           .toISOString()

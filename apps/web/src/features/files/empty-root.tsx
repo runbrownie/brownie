@@ -1,26 +1,36 @@
 import { Button } from "@/components/ui/button";
 import { useChanges } from "@/features/files/changes";
+import { PROJECT_ARCHIVED } from "@/features/files/generated-note";
+import { useFileRoot } from "@/features/files/root";
 import { useCoarsePointer } from "@/features/files/use-coarse-pointer";
 
 const heading = "font-heading text-base leading-5 font-semibold tracking-[-0.01em]";
 
-/** An empty project or Everyone, centred in the listing pane: how files get there and the one way in. */
+/** An empty project or Everyone, centred in the listing pane: how files get there and the one way in. In an archived
+ *  project, that it is archived. */
 export function EmptyRoot({ folder, everyone = false }: { folder: string; everyone?: boolean }) {
   const changes = useChanges();
+  const archived = useFileRoot().readOnly === "archived";
   const coarse = useCoarsePointer();
   const add = coarse ? "Upload files" : "Drop files here";
   return (
     <div className="grid min-h-0 flex-1 place-content-center justify-items-center gap-2 py-8 text-center">
       <h2 tabIndex={-1} className={`${heading} outline-none`}>
-        No files yet
+        {archived ? "No files" : "No files yet"}
       </h2>
       <p className="max-w-sm text-[0.8125rem] leading-[1.125rem] text-muted-foreground">
-        {everyone
-          ? `${add} to share them with every agent.`
-          : `${add}, or ask an agent in this project to add them.`}{" "}
-        Agents find this folder at <code className="[overflow-wrap:anywhere]">{folder}</code>.
+        {archived ? (
+          PROJECT_ARCHIVED
+        ) : (
+          <>
+            {everyone
+              ? `${add} to share them with every agent.`
+              : `${add}, or ask an agent in this project to add them.`}{" "}
+            Agents find this folder at <code className="[overflow-wrap:anywhere]">{folder}</code>.
+          </>
+        )}
       </p>
-      {changes && (
+      {changes && !archived && (
         <Button variant="outline" size="sm" onClick={changes.actions.pick}>
           Upload files
         </Button>

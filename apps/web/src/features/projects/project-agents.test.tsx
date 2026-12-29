@@ -1,9 +1,9 @@
 import type { AgentSummary, Project, ProjectAgent } from "@brownie/shared";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { WsOptions } from "@/lib/ws";
-import { clearToasts } from "@/test/clear-toasts";
+import { clearToasts, toastTimersDone } from "@/test/clear-toasts";
 import { entry, folderFile, listing } from "@/test/files-fixtures";
 import { type Handler, json, mockApi } from "@/test/mock-api";
 import {
@@ -17,6 +17,8 @@ import { refFor } from "@/test/refs";
 import { alice, renderApp } from "@/test/render-app";
 import { agentSummary, dockerRunner, hostRunner } from "@/test/session-fixtures";
 import { resetAgentChanges } from "./agent-changes";
+
+afterAll(toastTimersDone);
 
 const ws = vi.hoisted(() => ({ onMessage: undefined as WsOptions["onMessage"] | undefined }));
 vi.mock("@/lib/ws", () => ({
@@ -68,6 +70,8 @@ const project = (over: Partial<Project> = {}): Project => ({
   blocked: false,
   createdBy: null,
   createdAt: "2026-12-10T10:00:00.000Z",
+  archived: null,
+  deletion: null,
   ...over,
 });
 
@@ -93,7 +97,7 @@ function serve(over: Partial<Project> = {}, routes: Record<string, Handler> = {}
     ),
   );
   const api = mockApi({
-    "GET /api/projects": () => json({ projects: [], everyone: { blocked: false } }),
+    "GET /api/projects": () => json({ projects: [], archived: [], everyone: { blocked: false } }),
     "GET /api/projects/last-changes": () => json({ changes: {} }),
     "GET /api/projects/p1": () => json(state.project),
     "GET /api/projects/p1/files?as=list": () => json(listing("", [entry("plan.md", "file")])),
@@ -656,6 +660,26 @@ test("an add that fails after its agent was read leaves no row, until a new read
   expect(countButton("5 agents")).toBeInTheDocument();
 });
 
+test.each([
+  ["Adding", "PUT", "gus"],
+  ["Removing", "DELETE", "dev"],
+] as const)(
+  "%s an agent after somebody archived the project says so, and turns the page",
+  async (_, method, handle) => {
+    const { state, answer } = serve();
+    await visit();
+    await (method === "PUT" ? pick : remove)(handle);
+    state.project = project({ archived: { at: "2026-12-20T10:00:00.000Z", by: null } });
+    await answer(method, handle, refusal(404, "project_not_found", "Project not found."));
+    expect(await screen.findByRole("button", { name: "Restore" })).toBeInTheDocument();
+    const why = "This project was archived.";
+    if (method === "PUT") {
+      expect(failedLine()).toHaveAttribute("title", `Couldn't add @gus. ${why}`);
+      expect(reasons()).toEqual([why]);
+    } else expect(row("dev")).toHaveTextContent(`Couldn't remove @dev. ${why}`);
+  },
+);
+
 test("an add whose answer is lost shows as added when the project has the agent", async () => {
   const s = serve();
   await visit();
@@ -718,7 +742,7 @@ test("the list of projects doesn't count an agent whose add is on its way, or fa
   await userEvent.keyboard("{Escape}");
   s.state.project = project({ agents: [...project().agents, assigned("gus")] });
   s.api.on("GET /api/projects", () =>
-    json({ projects: [s.state.project], everyone: { blocked: false } }),
+    json({ projects: [s.state.project], archived: [], everyone: { blocked: false } }),
   );
   await act(() => router.navigate({ to: "/projects" }));
   const list = await screen.findByRole("list", { name: "Projects" });

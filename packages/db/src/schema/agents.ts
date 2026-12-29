@@ -26,6 +26,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { users } from "./auth.ts";
 import { principals } from "./principals.ts";
+import { projects } from "./projects.ts";
 import { runners } from "./runners.ts";
 import { schedules } from "./schedules.ts";
 import { tasks } from "./tasks.ts";
@@ -425,11 +426,22 @@ export const formRequests = pgTable(
     userId: text("user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
-    /** `form` asks for details; `access` asks a human to turn a capability on (`request_access`). */
+    /**
+     * `form` asks for details; `access` asks a human to turn a capability on (`request_access`); `delete_project` asks
+     * to delete an archived project (projects spec §7).
+     */
     kind: text("kind").$type<(typeof FORM_REQUEST_KINDS)[number]>().notNull().default("form"),
     /** The capability an access request asks for; null for a form. */
     capability: text("capability").$type<AccessCapability>(),
-    /** A form's heading; null for an access request, whose heading comes from its capability. */
+    /** The project a `delete_project` request is about; null once it is gone. */
+    projectId: uuid("project_id").references((): AnyPgColumn => projects.id, {
+      onDelete: "set null",
+    }),
+    /** Its name, which outlives it. An archived project isn't renamed. */
+    projectName: text("project_name"),
+    /** Set while the delete that approving started runs: the request can't expire, be declined or be withdrawn then. */
+    approvingSince: timestamp("approving_since", { withTimezone: true }),
+    /** A form's heading; null for the other kinds. */
     title: text("title"),
     reason: text("reason").notNull(),
     fields: jsonb("fields").$type<FormField[]>().notNull(),
@@ -452,16 +464,28 @@ export const formRequests = pgTable(
     uniqueIndex("form_requests_open_access_idx")
       .on(t.agentId, t.capability)
       .where(sql`${t.kind} = 'access' AND ${t.state} = 'open'`),
-    check("form_requests_kind", sql`${t.kind} IN ('form','access')`),
+    // One open request per agent and project. By project first, for the reads of the open requests about one.
+    uniqueIndex("form_requests_open_deletion_idx")
+      .on(t.projectId, t.agentId)
+      .where(sql`${t.kind} = 'delete_project' AND ${t.state} = 'open'`),
+    check("form_requests_kind", sql`${t.kind} IN ('form','access','delete_project')`),
     check(
       "form_requests_capability",
       sql`${t.capability} IS NULL OR ${t.capability} IN ('browser','docker')`,
     ),
     check(
       "form_requests_kind_shape",
-      sql`(${t.kind} = 'form' AND ${t.capability} IS NULL AND ${t.title} IS NOT NULL)
+      sql`(${t.kind} = 'form' AND ${t.capability} IS NULL AND ${t.title} IS NOT NULL
+          AND ${t.projectId} IS NULL AND ${t.projectName} IS NULL)
         OR (${t.kind} = 'access' AND ${t.capability} IS NOT NULL AND ${t.title} IS NULL
-          AND ${t.fields} = '[]'::jsonb AND ${t.state} <> 'provided')`,
+          AND ${t.fields} = '[]'::jsonb AND ${t.state} <> 'provided'
+          AND ${t.projectId} IS NULL AND ${t.projectName} IS NULL)
+        OR (${t.kind} = 'delete_project' AND ${t.projectName} IS NOT NULL AND ${t.capability} IS NULL
+          AND ${t.title} IS NULL AND ${t.fields} = '[]'::jsonb AND ${t.state} <> 'provided')`,
+    ),
+    check(
+      "form_requests_approving",
+      sql`${t.approvingSince} IS NULL OR (${t.kind} = 'delete_project' AND ${t.state} = 'open')`,
     ),
     check(
       "form_requests_state",

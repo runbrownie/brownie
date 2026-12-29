@@ -77,7 +77,7 @@ function DrawerContent({ className, children, onOpenAutoFocus, onEscapeKeyDown, 
 }
 
 const DrawerHeader = ({ className, ...p }: React.ComponentProps<"div">) => (
-  <div data-slot="drawer-header" className={cn("flex min-h-12 items-start gap-2 border-b px-4 py-3", className)} {...p} />
+  <div data-slot="drawer-header" className={cn("flex min-h-12 shrink-0 items-start gap-2 border-b px-4 py-3", className)} {...p} />
 );
 const DrawerTitle = ({ className, ...p }: React.ComponentProps<typeof Vaul.Title>) => (
   <Vaul.Title data-slot="drawer-title" className={cn("min-w-0 flex-1 font-heading text-base leading-5 font-semibold tracking-[-0.01em] [overflow-wrap:anywhere] line-clamp-2", className)} {...p} />
