@@ -7,8 +7,13 @@
 // Live status (Working, Waiting, Idle) belongs to a running process, so each shot answers the agent reads with the
 // status it should show; nothing else in those responses changes.
 
-const EPOCH = "2026-12-02T10:00:00Z";
-const at = (hhmm) => `2026-12-02T${hhmm}:00Z`;
+// The story's times are written as if it were 10:00 now, and shifted to the real time. The server clock can't be set
+// with `epoch` here: the server signs its drive tokens with it, and the drive refuses tokens from another day.
+const NOW = Math.floor(Date.now() / 60_000) * 60_000;
+const at = (hhmm) => {
+  const [h, m] = hhmm.split(":").map(Number);
+  return new Date(NOW - ((10 - h) * 60 - m) * 60_000).toISOString();
+};
 const lit = (v) => (v === null ? "null" : `'${String(v).replaceAll("'", "''")}'`);
 const json = (v) => `${lit(JSON.stringify(v))}::jsonb`;
 
@@ -324,8 +329,6 @@ async function noDetails(page) {
 }
 
 export default {
-  epoch: EPOCH,
-
   async seed(s) {
     // A new user is sent to onboarding until it is done or skipped; skip it so every route shows the app.
     await s.api("POST", "/api/onboarding/skip", {});
