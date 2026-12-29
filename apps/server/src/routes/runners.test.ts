@@ -310,7 +310,7 @@ test("the list, the page and a start read status and counts from the same last c
         id: "mindmount",
         name: "mindmount",
         status: "failed",
-        title: "mindmount 0.0.2-rc.1 isn't installed.",
+        title: "mindmount 0.0.3-rc.1 isn't installed.",
       },
       { id: "fusermount", name: "FUSE mounts", status: "failed", title: "FUSE line." },
     ]);

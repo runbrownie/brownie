@@ -1,5 +1,5 @@
 /**
- * Generated from src/drive/openapi.json (mindmount 0.0.2-rc.1) by openapi-typescript.
+ * Generated from src/drive/openapi.json (mindmount 0.0.3-rc.1) by openapi-typescript.
  * Do not edit by hand. Regenerate with: pnpm --filter @brownie/server drive:types
  */
 

@@ -154,7 +154,7 @@ Host isolation:
 |---|---|
 | Connection | As above. |
 | FUSE mounts | The CPO-approved line (see C6). |
-| mindmount | "mindmount 0.0.2-rc.1 isn't installed." with the install line. |
+| mindmount | "mindmount 0.0.3-rc.1 isn't installed." with the install line. |
 | bwn | "bwn isn't at this server's version (1.2.3)." with the install line (§12.4). |
 | Claude Code / Codex | One row per harness: "Codex isn't installed for ubuntu." with "Agents here can't use Codex." It's a warning if the other harness is there, and failed if neither is. |
 | glibc | "gpu-box has glibc 2.31; it needs 2.35 or later." |

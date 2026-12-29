@@ -50,7 +50,7 @@ A VM-backed Docker host is detected by the server's own platform (`process.platf
 
 ## 3. Constraints
 
-- **mindmount v0.0.2-rc.1, pinned** (`ghcr.io/mindmount-ai/mindmount-server:0.0.2-rc.1`, `ghcr.io/mindmount-ai/mindmount:0.0.2-rc.1`). What it can't do shapes the design:
+- **mindmount v0.0.3-rc.1, pinned** (`ghcr.io/mindmount-ai/mindmount-server:0.0.3-rc.1`, `ghcr.io/mindmount-ai/mindmount:0.0.3-rc.1`). What it can't do shapes the design:
   - no symlink creation (server-made links only);
   - `flock`/`fcntl` hold only within one mount;
   - `O_EXCL` claims across mounts only for `*.lock` names by default;

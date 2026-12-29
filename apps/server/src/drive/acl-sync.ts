@@ -107,6 +107,11 @@ const LONGEST_RETRY_MS = 60_000;
 const SETTLE_MS = 60_000;
 /** How often one job tries to have a shared folder at its place with its list, before it fails. */
 const TRIES = 3;
+/**
+ * How many ids below the newest row that a cleanup has seen the next one reads again: the drive numbers a row before its
+ * change is saved, so a row can show up after one with a higher id.
+ */
+const ROWS_AGAIN = 1000;
 
 /** What `exclusive` gives its callback. The calls run one at a time, in the order they were made. */
 export interface ProjectLists {
@@ -136,6 +141,11 @@ class NotAtPlaceError extends Error {
   ) {
     super(message, options);
   }
+}
+
+/** The folder's list is written, and a file inside it couldn't be given that access. Never stops the boot. */
+class FileListsError extends Error {
+  override name = "FileListsError";
 }
 
 /** For the log: `#closeAway` emptied the folder's list. */
@@ -247,6 +257,11 @@ export class AclSync {
     { timer?: NodeJS.Timeout; last?: boolean; link?: boolean }
   >();
   #waiters: (() => void)[] = [];
+  /**
+   * By a shared folder's path, of the cleanups that fully worked (`#clearFiles`): the newest row about a list that they
+   * have seen, and the ids of those rows that are still read again (`ROWS_AGAIN`).
+   */
+  readonly #cleared = new Map<string, { newest: number; handled: Set<number> }>();
   /** The jobs whose minute is over and whose second write is in the queue. */
   readonly #due = new Set<WriteJob>();
   /** What was logged about a folder that isn't at its place, so each is logged once. */
@@ -539,6 +554,28 @@ export class AclSync {
   }
 
   /**
+   * After a restore in the shared folder at `place`, however it ended: files in a shared folder always have that folder's
+   * access (projects spec §2.3), and a restore can give one a list of its own. Never rejects: what fails is left to the
+   * folder's job. With `mayLand` the restore may still be carried out, so the job runs again as after a list write without
+   * an answer. Not in the queue, so that the list goes at once.
+   */
+  async clearRestored(place: string, { mayLand }: { mayLand: boolean }): Promise<void> {
+    let job: WriteJob | undefined;
+    try {
+      job = await this.#jobAt(place);
+      if (!job) return;
+      if (mayLand) {
+        this.#unsettle(job);
+        this.#keep(job);
+      }
+      await this.#clearFiles(place);
+    } catch (err) {
+      this.#log.error({ err, place }, "Removing the lists of restored files failed");
+      if (job) this.#keep(job);
+    }
+  }
+
+  /**
    * The boot reconcile: the admin-only roots, Everyone, every project, then every agent's folder. It rejects at the
    * first failure, except these, which are retried: a project's, and Everyone's folder that can't be put at its place
    * (`NotAtPlaceError`). A write from before the restart may still land, so each list is written again a minute later,
@@ -562,8 +599,9 @@ export class AclSync {
       const shared = await this.#run({ kind: "shared" }).finally(() => {
         this.#starting = false;
       });
-      if (shared.error !== undefined && !(shared.error instanceof NotAtPlaceError))
-        throw shared.error;
+      const goesOn = (err: unknown) =>
+        err instanceof NotAtPlaceError || err instanceof FileListsError;
+      if (shared.error !== undefined && !goesOn(shared.error)) throw shared.error;
       // `shared` leaves these out. They get no list, but their delete waits until they are settled.
       for (const { folder, deleting } of folders)
         if (deleting) await this.#one({ kind: "folder", folder });
@@ -656,6 +694,9 @@ export class AclSync {
   async #one(job: WriteJob): Promise<Outcome> {
     try {
       await this.#settling(job, () => this.#write(job));
+      // After the list is settled: a file that keeps its list holds up no delete (`whenSettled`).
+      if (job.kind === "everyone") await this.#clearInJob(EVERYONE);
+      if (job.kind === "folder") await this.#clearInJob(projectFolder(job.folder));
       this.#clear(job);
       return { silent: false, wrote: true };
     } catch (err) {
@@ -985,8 +1026,11 @@ export class AclSync {
    * a list: theirs is emptied, never removed. A removal goes by path, so the path is checked right before it, and each id
    * is looked up again after it. In an agent's folder it uses a token for that folder. One that is refused skips no
    * other. Answers whether there was any.
+   *
+   * With `restored`, it is about files only (`#clearFiles`): a restore can give one a list of its own, so this is
+   * ordinary, and nothing else is written. Each with a token for the shared folder it is in now.
    */
-  async #takeOut(ids: string[]): Promise<boolean> {
+  async #takeOut(ids: string[], { restored = false } = {}): Promise<boolean> {
     if (ids.length === 0) return false;
     const { drive } = this.d;
     const shared = await this.#sharedIds();
@@ -1006,7 +1050,7 @@ export class AclSync {
         reached = true;
         // A shared folder has a list of its own, and would lose its id without one.
         if (shared.has(id)) {
-          this.#reachedAnother(path, id);
+          if (!restored) this.#reachedAnother(path, id);
           continue;
         }
         if (tries === TRIES) throw new Error(`The list of ${path} couldn't be removed.`);
@@ -1022,13 +1066,20 @@ export class AclSync {
             path.lastIndexOf("/") === SHARED.length ||
             isGuardPath(path) ||
             folders.some((folder) => path === guardOf(folder));
-          const own = path.startsWith("/agents/") ? drive.within([agentFolderOf(path)]) : drive;
+          // A guard that is a file keeps its empty list.
+          if (restored && (there.kind !== "file" || keepsList)) continue;
+          const folder = restored
+            ? path.split("/").slice(0, 3).join("/")
+            : path.startsWith("/agents/")
+              ? agentFolderOf(path)
+              : undefined;
+          const own = folder ? drive.within([folder]) : drive;
           const removed = keepsList
             ? (await own.setAcl(path, [])).id === id
             : await own.removeAcl(path);
           // No list there: something else may have been at the path just then, so it is tried once more.
           next.set(id, { path, done: removed || last?.path === path });
-          if (!removed) continue;
+          if (!removed || restored) continue;
           this.#log.error(
             { path, id },
             "A generated file's list was written in a shared folder: removed it",
@@ -1128,6 +1179,45 @@ export class AclSync {
       entries: live.map((r) => entry(r, true)),
       store: (id) => this.d.db.update(teamSettings).set({ everyoneFolderId: id }),
     });
+  }
+
+  async #clearInJob(place: string): Promise<void> {
+    try {
+      await this.#clearFiles(place);
+    } catch (err) {
+      throw new FileListsError(`The lists of files in ${place} weren't removed.`, { cause: err });
+    }
+  }
+
+  /**
+   * Removes the own list of every file in the shared folder that the log has a row about a list for: all rows the first
+   * time after a start, then those that no cleanup has handled. The folder itself and its guard keep theirs.
+   */
+  async #clearFiles(place: string): Promise<void> {
+    const before = this.#cleared.get(place);
+    const from = before ? before.newest - ROWS_AGAIN : 0;
+    let newest = before?.newest ?? 0;
+    const read: number[] = [];
+    const ids = new Set<string>();
+    let cursor: number | undefined;
+    do {
+      const o = { recursive: true, op: "acl", cursor };
+      const page = await this.d.drive.changes(place, o);
+      for (const c of page.changes) {
+        newest = Math.max(newest, c.id);
+        if (c.id <= from) continue;
+        read.push(c.id);
+        if (before?.handled.has(c.id)) continue;
+        if (c.path !== place && c.path !== guardOf(place)) ids.add(c.fileId);
+      }
+      cursor = page.next;
+    } while (cursor !== undefined && cursor > from);
+    await this.#takeOut([...ids], { restored: true });
+    // Another cleanup of this folder may have ended meanwhile: what each handled stays handled.
+    const now = this.#cleared.get(place);
+    const last = Math.max(newest, now?.newest ?? 0);
+    const handled = [...(now?.handled ?? []), ...read].filter((id) => id > last - ROWS_AGAIN);
+    this.#cleared.set(place, { newest: last, handled: new Set(handled) });
   }
 
   /**

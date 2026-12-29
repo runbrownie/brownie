@@ -33,7 +33,7 @@ test("a failed check makes the runner not Ready, with that row as the reason", a
   ssh.isolation.checks = failing;
   local.isolation.checks = [
     row("harness", "failed", "Neither harness is installed."),
-    row("mindmount", "failed", "mindmount 0.0.2-rc.1 isn't installed."),
+    row("mindmount", "failed", "mindmount 0.0.3-rc.1 isn't installed."),
   ];
   await checks.start(ssh);
   await checks.start(local);
@@ -44,7 +44,7 @@ test("a failed check makes the runner not Ready, with that row as the reason", a
   });
   expect(registry.status("this-machine-host")).toEqual({
     state: "unavailable",
-    reason: "mindmount 0.0.2-rc.1 isn't installed.",
+    reason: "mindmount 0.0.3-rc.1 isn't installed.",
   });
   expect(changes).toBe(2);
 

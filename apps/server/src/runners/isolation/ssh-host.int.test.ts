@@ -25,7 +25,7 @@ import { SshHostIsolation } from "./ssh-host.ts";
 
 /**
  * SshHostIsolation on the S3 stand-in (runners plan, S3): the S2 stand-in (a Sysbox container running sshd, user
- * `ubuntu`, never a real host) plus Node 24 and mindmount 0.0.2-rc.1 in /usr/local/bin, `user_allow_other` in its
+ * `ubuntu`, never a real host) plus Node 24 and mindmount 0.0.3-rc.1 in /usr/local/bin, `user_allow_other` in its
  * /etc/fuse.conf and `fusermount3`. No harness is installed there: the isolation is driven directly. Run by hand with:
  * - `BROWNIE_SSH_TESTS=1`, `BROWNIE_SSH_HOST` and `BROWNIE_SSH_PORT` (its sshd), `BROWNIE_SSH_CONTAINER` (its name: a
  *   key made for the run is authorized with `docker exec` and taken out at the end);

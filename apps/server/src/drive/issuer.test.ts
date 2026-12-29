@@ -4,7 +4,6 @@ import type { AddressInfo } from "node:net";
 import { describe, expect, onTestFinished, test } from "vitest";
 import { httpDriveClient } from "./client.ts";
 import { checkDriveIssuer, checkDriveVersion, type DriveClaims, driveIssuer } from "./issuer.ts";
-import { MINDMOUNT_VERSION } from "./mount-config.ts";
 
 const SECRET = "issuer-test-secret-0123456789abcdef0123456789";
 const OTHER = "issuer-test-other-0123456789abcdef0123456789";
@@ -118,7 +117,7 @@ describe("the drive server's version", () => {
     );
     const err = await checkDriveVersion(url).catch((e) => e);
     expect(err.message).toBe(
-      `The drive server at ${url} is too old. Brownie needs mindmount ${MINDMOUNT_VERSION} or later.`,
+      `The drive server at ${url} is too old. Brownie needs mindmount 0.0.2-rc.1 or later.`,
     );
   });
 
