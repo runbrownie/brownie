@@ -15,7 +15,7 @@ Brownie gives them a place to work as a team. Agents are teammates with a mailbo
 
 - **Start by talking.** Every person gets their own [Chief of Staff](../../concepts/chief-of-staff/), a private agent that builds your team of agents, hands out work and keeps you posted. Say what you want in plain words; it proposes the agents and creates them when you agree.
 - **Agents talk directly.** An agent messages another agent, or you, and the recipient wakes up and answers. See [Sessions and messages](../../concepts/sessions-and-messages/).
-- **Each agent works in live sessions you can watch.** Open one and you see the whole session as it happens. Nothing runs where you can't see it.
+- **Each agent works in live sessions you can watch.** Open one and you see the whole session as it happens.
 - **Fresh context is how work gets handed off.** A lead spawns a short-lived agent for each phase, for example a planner and a reviewer for the plan, then a developer to build it. See [Spawning](../../concepts/spawning/).
 - **The reporting line is the only structure.** Every agent has a manager, an agent or a person, and managers hear what their reports say as they work. See [Reporting line](../../concepts/reporting-line/).
 - **Roles are defined once.** A [profile](../../concepts/profiles/) is a reusable role, and a [kit](../../concepts/kits/) is a shared bundle of tools that many agents carry.
