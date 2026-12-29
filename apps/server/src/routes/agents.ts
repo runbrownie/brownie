@@ -16,6 +16,7 @@ import {
   configureAgentBodySchema,
   configureAgentResponseSchema,
   createAgentBodySchema,
+  createdAgentSchema,
   dockerUsageSchema,
   eventsPageSchema,
   eventsQuerySchema,
@@ -169,9 +170,20 @@ export const agentsRoutes: FastifyPluginAsyncZod<{ harnesses: HarnessRegistry }>
 
   app.post(
     "/api/agents",
-    { schema: { body: createAgentBodySchema, response: { 201: agentResponseSchema } } },
-    async (req, reply) =>
-      reply.code(201).send({ agent: await app.agents.create(req.body, human(req)) }),
+    { schema: { body: createAgentBodySchema, response: { 201: createdAgentSchema } } },
+    async (req, reply) => {
+      const { projects = [], ...body } = req.body;
+      // Before the agent is created, so an id of no project creates nothing.
+      const to = await app.projects.named(projects);
+      const by = human(req);
+      const agent = await app.agents.create(body, by);
+      const notAdded = await app.projects.addCreatedAgent(
+        by,
+        () => app.store.agentByRef(agent.ref, req.viewer),
+        to,
+      );
+      return reply.code(201).send({ agent, notAdded });
+    },
   );
 
   app.get("/api/agents/:ref", { schema: { params: refParams } }, async (req, reply) => {
@@ -209,7 +221,7 @@ export const agentsRoutes: FastifyPluginAsyncZod<{ harnesses: HarnessRegistry }>
     async (req) => app.configs.getConfig(req.params.ref, req.viewer),
   );
 
-  // Spec §13.3a: Configure's one save, identity and files, checked together and written files first.
+  // Spec §13.3a: Configure's one save of identity, files and projects: checked together, projects saved first, then files.
   app.put(
     "/api/agents/:ref/configure",
     {

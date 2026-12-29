@@ -547,6 +547,7 @@ function Combobox({
   options,
   placeholder,
   emptyText,
+  noMatchesText = FORM_MSG.noMatches,
   "aria-label": ariaLabel,
   "aria-invalid": ariaInvalid,
   "aria-describedby": ariaDescribedBy,
@@ -570,6 +571,8 @@ function Combobox({
   options: ComboOption[]
   placeholder?: string
   emptyText?: string
+  /** Multi-pick: what a filter that matches nothing says. */
+  noMatchesText?: string | undefined
   "aria-label": string
   "aria-invalid"?: boolean | undefined
   "aria-describedby"?: string | undefined
@@ -759,7 +762,7 @@ function Combobox({
           options={listed}
           value={value}
           // Multi: once something is listed, an empty result is the filter's, not an empty list.
-          emptyText={isMulti && listed.length > 0 ? FORM_MSG.noMatches : emptyText}
+          emptyText={isMulti && listed.length > 0 ? noMatchesText : emptyText}
           added={multiple?.added}
           groupRows={multiple?.groupRows}
           noun={multiple?.noun}

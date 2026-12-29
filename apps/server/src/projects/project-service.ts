@@ -21,6 +21,7 @@ import { pgCode } from "../db-errors.ts";
 import type { AclSync } from "../drive/acl-sync.ts";
 import { type DriveClient, DriveError } from "../drive/client.ts";
 import { broughtAlong, projectsOfAgent, subjectsByProject } from "../drive/project-subjects.ts";
+import { ApiError } from "../errors.ts";
 import { liveAgent } from "../messaging/neighborhood.ts";
 import {
   accessFailed,
@@ -32,13 +33,18 @@ import {
   nameError,
   nameTaken,
   projectNotFound,
+  saveFailed,
 } from "./project-errors.ts";
 import type { ProjectNotes, ProjectTold } from "./project-notes.ts";
 import { writeReadme } from "./project-readme.ts";
 
 const { agents, configDocuments, principals, projectAgents, projects, runners } = schema;
 
+/** The ids of the projects an agent is added to and removed from. */
+export type ProjectChange = { add: string[]; remove: string[] };
+
 type Named = { id: string; ref: string; handle: string };
+type Row = typeof projects.$inferSelect;
 
 /** The actor's principal id: a person's actor has only the ref. */
 const idOf = (by: Actor) =>
@@ -66,8 +72,8 @@ function checkedDescription(raw: string): string {
  * The one place that changes a project (projects spec §2.3, §5). What changes who has access runs as one
  * `AclSync.exclusive` job, so no other list is written between the drive and the save: access is taken away on the drive
  * first and then saved, and given by the save first and then on the drive, with the save undone if that fails. A saved
- * project is never undone. Every statement in a job commits by itself: nothing may hold a transaction or a row lock
- * while it waits for the queue or the drive.
+ * project is never undone. Every statement or short transaction in a job commits by itself: nothing may hold a
+ * transaction or a row lock while it waits for the queue or the drive.
  *
  * An archived project is no project here: it isn't read or changed, and only its name still counts.
  */
@@ -81,7 +87,10 @@ export class ProjectService {
       /** Tells the agents concerned. Never throws. Never waited for inside a job: `changed` waits for the queue. */
       notes: Pick<ProjectNotes, "added" | "removed" | "changed">;
       log: { warn(o: object, msg: string): void; error(o: object, msg: string): void };
-      /** These projects changed. After the job, and never for a change that did nothing. */
+      /**
+       * These projects changed. After the job, and never for a change that did nothing. A change of an agent's projects
+       * that was saved and then undone is told too.
+       */
       changed?: (ids: string[]) => void;
       /** A Chief of Staff's changes are recorded here, each once it is made. */
       actions?: OrgActionsPort;
@@ -208,7 +217,7 @@ export class ProjectService {
         }
       }
     }
-    this.#changed(id);
+    this.#changed([id]);
     await this.#acted(by, "project_created", { id, name });
     // The project is saved, even if this read fails.
     const project = await this.get(id);
@@ -246,7 +255,7 @@ export class ProjectService {
       });
     const saved = name === undefined ? await save() : await this.#savingName(name, save);
     if (saved !== undefined) {
-      this.#changed(known);
+      this.#changed([known]);
       // It waits for the queue, and this answer doesn't.
       void this.d.notes.changed(saved.after, saved.before);
       await this.#acted(by, "project_updated", saved.after);
@@ -260,17 +269,81 @@ export class ProjectService {
     const added = await this.#add(by, id, agentIds, (project) => {
       stayed = project;
     }).catch((err) => {
-      if (stayed) this.#changed(stayed);
+      if (stayed) this.#changed([stayed]);
       throw err;
     });
     if (added) {
-      this.#changed(added.project.id);
+      this.#changed([added.project.id]);
       await this.d.notes.added(by, added.project, added.ids);
       await this.#acted(by, "project_agents_added", added.project, added.refs);
     }
     return this.get(id);
   }
 
+  /** The live projects with these ids, each once and in this order. Refuses the first id of no live project. */
+  async named(ids: string[]): Promise<{ id: string; name: string }[]> {
+    return (await this.#liveAll(ids)).map(({ id, name }) => ({ id, name }));
+  }
+
+  /**
+   * `addNewAgent` for a caller that still has to read the new agent's row. Never throws: the agent exists by now, so
+   * when the row can't be read the answer is all of them.
+   */
+  async addCreatedAgent(
+    by: Actor,
+    read: () => Promise<{ id: string } | undefined>,
+    to: { id: string; name: string }[],
+  ): Promise<{ id: string; name: string }[]> {
+    if (to.length === 0) return [];
+    try {
+      const row = await read();
+      if (row) return this.addNewAgent(by, row.id, to);
+      this.d.log.warn({}, "A new agent's row wasn't found, so it wasn't added to projects");
+    } catch (err) {
+      this.d.log.warn({ err }, "Reading a new agent failed, so it wasn't added to projects");
+    }
+    return to;
+  }
+
+  /**
+   * Adds an agent that was just created to each of these, in order. Never throws: the answer is those it couldn't be
+   * added to. After a drive failure the rest aren't tried, because each try could wait for the drive's whole limit.
+   */
+  async addNewAgent(
+    by: Actor,
+    agentId: string,
+    to: { id: string; name: string }[],
+  ): Promise<{ id: string; name: string }[]> {
+    const { db, log } = this.d;
+    const failed: { id: string; name: string }[] = [];
+    let driveFailed = false;
+    for (const project of to) {
+      if (!driveFailed) {
+        try {
+          await this.addAgents(by, project.id, [agentId]);
+          continue;
+        } catch (err) {
+          driveFailed = err instanceof ApiError && err.code === "project_drive_failed";
+          log.warn({ err, project: project.id }, "Adding a new agent to a project failed");
+        }
+      }
+      failed.push(project);
+    }
+    if (failed.length === 0) return failed;
+    // An add that failed and couldn't be undone, or that only failed to answer, leaves the agent on the project.
+    try {
+      const rows = await db
+        .select({ id: projectAgents.projectId })
+        .from(projectAgents)
+        .where(eq(projectAgents.agentId, agentId));
+      return failed.filter((p) => !rows.some((r) => r.id === p.id));
+    } catch (err) {
+      log.warn({ err }, "Reading a new agent's projects failed");
+      return failed;
+    }
+  }
+
+  /** An agent that has access without being assigned stays as it is: that is a success, not an error. */
   async removeAgent(by: Actor, id: string, agentId: string): Promise<Project> {
     const { db, acl } = this.d;
     const removed = await acl.exclusive(async (lists) => {
@@ -295,11 +368,132 @@ export class ProjectService {
       return { project, refs: [agent.ref] };
     });
     if (removed) {
-      this.#changed(removed.project.id);
+      this.#changed([removed.project.id]);
       await this.d.notes.removed(by, removed.project, [agentId]);
       await this.#acted(by, "project_agents_removed", removed.project, removed.refs);
     }
     return this.get(id);
+  }
+
+  /**
+   * All of it or none, in one job. What is already so stays as it is, as in `addAgents` and `removeAgent`. Answers the
+   * projects that changed, as they are now; `undefined` when that read failed, because the change is made all the same.
+   */
+  async changeForAgent(
+    by: Actor,
+    agentId: string,
+    change: ProjectChange,
+  ): Promise<Project[] | undefined> {
+    let saved: string[] | undefined;
+    const done = await this.#changeForAgent(by, agentId, change, (ids) => {
+      saved = ids;
+    }).catch((err) => {
+      // A page may have read the save, so it is told even when the change is undone.
+      if (saved) this.#changed(saved);
+      throw err;
+    });
+    if (!done) return [];
+    const { ref, added, removed } = done;
+    const ids = [...removed, ...added].map((p) => p.id);
+    this.#changed(ids);
+    // All asked for before the first wait, so no other change's note comes between them.
+    await Promise.all([
+      ...removed.map((p) => this.d.notes.removed(by, p, [agentId])),
+      ...added.map((p) => this.d.notes.added(by, p, [agentId])),
+    ]);
+    for (const p of removed) await this.#acted(by, "project_agents_removed", p, [ref]);
+    for (const p of added) await this.#acted(by, "project_agents_added", p, [ref]);
+    try {
+      return await this.#read(inArray(projects.id, ids));
+    } catch (err) {
+      this.d.log.warn({ err, projects: ids }, "Reading an agent's changed projects failed");
+      return undefined;
+    }
+  }
+
+  /** What changed, if anything did. `saved` gets the ids once the rows are saved. */
+  #changeForAgent(
+    by: Actor,
+    agentId: string,
+    change: ProjectChange,
+    saved: (projects: string[]) => void,
+  ): Promise<{ ref: string; added: Row[]; removed: Row[] } | undefined> {
+    const { db, acl, log } = this.d;
+    return acl.exclusive(async (lists) => {
+      const wanted = await this.#liveAll(change.add);
+      const unwanted = await this.#liveAll(change.remove);
+      if (wanted.length > 0) await this.#assignable([agentId]);
+      const [agent] = await db
+        .select({ ref: principals.ref })
+        .from(principals)
+        .where(eq(principals.id, agentId));
+      const rows = await db
+        .select({ id: projectAgents.projectId })
+        .from(projectAgents)
+        .where(eq(projectAgents.agentId, agentId));
+      const on = new Set(rows.map((r) => r.id));
+      const added = wanted.filter((p) => !on.has(p.id));
+      const removed = unwanted.filter((p) => on.has(p.id));
+      if (!agent || added.length + removed.length === 0) return;
+
+      const write = async (p: Row, o?: { without: string[] }) => {
+        try {
+          await lists.write(p.id, o);
+        } catch (err) {
+          throw this.#told(err, saveFailed(p.folder, err));
+        }
+      };
+      // As in `#add`: a known block is refused before anything is saved, unless the folder has been repaired since.
+      for (const p of added) if (acl.blocked(p.id)) await write(p);
+      for (const p of removed) await write(p, { without: [agentId] });
+      const assignedTo = (of: Row[]) =>
+        and(
+          eq(projectAgents.agentId, agentId),
+          inArray(
+            projectAgents.projectId,
+            of.map((p) => p.id),
+          ),
+        );
+      // If this fails, `exclusive` puts the agent back on the lists.
+      const before = await db.transaction(async (tx) => {
+        const gone = await tx
+          .delete(projectAgents)
+          .where(assignedTo(removed))
+          .returning({
+            projectId: projectAgents.projectId,
+            agentId: projectAgents.agentId,
+            addedBy: projectAgents.addedBy,
+            // As text, which keeps its microseconds.
+            addedAt: sql<string>`${projectAgents.addedAt}::text`,
+          });
+        if (added.length > 0)
+          await tx
+            .insert(projectAgents)
+            .values(added.map((p) => ({ projectId: p.id, agentId, addedBy: idOf(by) })));
+        return gone.map((r) => ({ ...r, addedAt: sql`${r.addedAt}::timestamptz` }));
+      });
+      const ids = [...removed, ...added].map((p) => p.id);
+      saved(ids);
+      try {
+        for (const p of added) await write(p);
+      } catch (err) {
+        // Before `exclusive` writes the lists again from the database.
+        await db
+          .transaction(async (tx) => {
+            await tx.delete(projectAgents).where(assignedTo(added));
+            if (before.length > 0) await tx.insert(projectAgents).values(before);
+          })
+          .catch((undo) => {
+            log.error(
+              { err: undo, cause: err, projects: ids },
+              "An agent's projects stay changed, though it failed",
+            );
+            throw undo;
+          });
+        throw err;
+      }
+      return { ref: agent.ref, added, removed };
+    });
   }
 
   /**
@@ -403,7 +597,7 @@ export class ProjectService {
   }
 
   /** The live project's row. An id of another shape is no project, not a database error. */
-  async #live(id: string): Promise<typeof projects.$inferSelect> {
+  async #live(id: string): Promise<Row> {
     if (!z.guid().safeParse(id).success) throw projectNotFound();
     const [row] = await this.d.db
       .select()
@@ -411,6 +605,16 @@ export class ProjectService {
       .where(and(eq(projects.id, id), isNull(projects.archivedAt)));
     if (!row) throw projectNotFound();
     return row;
+  }
+
+  /** The live projects with these ids, each once and in this order. */
+  async #liveAll(ids: string[]): Promise<Row[]> {
+    const found = new Map<string, Row>();
+    for (const id of ids) {
+      const row = await this.#live(id);
+      found.set(row.id, row);
+    }
+    return [...found.values()];
   }
 
   async #checkNameFree(name: string): Promise<void> {
@@ -554,12 +758,12 @@ export class ProjectService {
     });
   }
 
-  #changed(id: string): void {
+  #changed(ids: string[]): void {
     // The change is made, whatever the listener does.
     try {
-      this.d.changed?.([id]);
+      this.d.changed?.(ids);
     } catch (err) {
-      this.d.log.error({ err, project: id }, "Telling that a project changed failed");
+      this.d.log.error({ err, projects: ids }, "Telling that projects changed failed");
     }
   }
 }

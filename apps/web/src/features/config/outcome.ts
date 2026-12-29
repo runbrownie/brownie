@@ -1,6 +1,7 @@
 import type { IdentityKey } from "./identity";
 import {
   CONFIG_PAGE_MSG,
+  projectsNote,
   recreatesWhenIdle,
   recreatingWhenIdle,
   restartingWhenIdle,
@@ -8,6 +9,7 @@ import {
   restartsWhenIdle,
   restartsWithReports,
 } from "./messages";
+import { joinNotices } from "./page-outcome";
 
 /** The identity fields the agent's direct reports see in their own context (their manager's name and handle). */
 const SEEN_BY_REPORTS: readonly IdentityKey[] = [
@@ -21,9 +23,18 @@ const SEEN_BY_REPORTS: readonly IdentityKey[] = [
  * The save bar's consequence for a Configure draft (spec §13.3a, DA2): before the save, what saving will do ("Restarts
  * @dev when idle."); once saved, what it is doing ("Restarting @dev when idle.", nothing for colour alone). Colour alone never
  * restarts, and wins over not running (anything else on an agent that isn't running applies at its next start); the running reports count only when a field they see changed, and only when there
- * are any. `handle` is the saved handle: the rename takes effect at the save.
+ * are any. `handle` is the saved handle: the rename takes effect at the save. Changed projects add that the agent gets a
+ * note, and alone they say only that.
  */
-export function outcomeLine(i: {
+export function outcomeLine({ projectsChanged, ...i }: Saves & { projectsChanged?: boolean }) {
+  const alone = projectsChanged && !i.filesChanged && i.changedIdentity.length === 0;
+  return joinNotices(
+    alone ? undefined : restartLine(i),
+    projectsChanged ? projectsNote(i.handle) : undefined,
+  );
+}
+
+type Saves = {
   handle: string;
   running: boolean;
   changedIdentity: readonly IdentityKey[];
@@ -33,7 +44,9 @@ export function outcomeLine(i: {
   dockerChanged?: boolean;
   /** "after": the line under Saved. Then `handle` is the handle the save left. */
   tense?: "before" | "after";
-}): string | undefined {
+};
+
+function restartLine(i: Saves): string | undefined {
   const after = i.tense === "after";
   const colourOnly =
     !i.filesChanged &&

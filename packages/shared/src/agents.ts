@@ -19,6 +19,7 @@ import {
   imageRefSchema,
   profileIssueSchema,
 } from "./profiles.ts";
+import { projectSchema } from "./projects.ts";
 import { normaliseRef } from "./ref.ts";
 import { runnerViewSchema } from "./runners.ts";
 import { liveCronSchema } from "./schedules.ts";
@@ -439,6 +440,8 @@ export const createAgentBodySchema = z.object({
   maySpawn: z.array(nameSchema).optional(),
   runner: nameSchema.optional(),
   acknowledgedRisk: acknowledgedRiskSchema.optional(),
+  /** The ids of the projects the new agent is added to, once it is created. */
+  projects: z.array(z.string()).max(100).optional(),
 });
 export type CreateAgentBody = z.infer<typeof createAgentBodySchema>;
 /** An agent's identity fields as a save names them (the DB row and its principal, never a config file). */
@@ -456,6 +459,11 @@ const identityFields = {
 export const identityChangesSchema = z.strictObject(identityFields).partial();
 export type IdentityChanges = z.infer<typeof identityChangesSchema>;
 export const agentResponseSchema = z.object({ agent: agentSummarySchema });
+/** `POST /api/agents`: the agent, and the projects asked for that it couldn't be added to. */
+export const createdAgentSchema = agentResponseSchema.extend({
+  notAdded: z.array(z.object({ id: z.string(), name: z.string() })),
+});
+export type CreatedAgent = z.infer<typeof createdAgentSchema>;
 
 const configFileStateSchema = z.object({
   content: z.string().nullable(),
@@ -534,10 +542,17 @@ export const agentConfigChangesSchema = z.partialRecord(
   z.object({ content: z.string().max(CONFIG_LIMITS.bytes), baseHash: z.string().nullable() }),
 );
 
+/** A save's change to an agent's projects: the ids added and removed, never the whole list. */
+const projectChangeSchema = z
+  .strictObject({ add: z.array(z.string()).max(100), remove: z.array(z.string()).max(100) })
+  .refine((p) => !p.add.some((id) => p.remove.includes(id)), {
+    message: "A project is either added or removed.",
+  });
+
 /**
  * `PUT /api/agents/:ref/configure` (spec §13.3a): Configure's one save. `identity` carries the changed fields and the
- * `version` it was read at (`AgentConfigResponse.identity.version`); `files` the changed files with their base hashes.
- * At least one part is present.
+ * `version` it was read at (`AgentConfigResponse.identity.version`); `files` the changed files with their base hashes;
+ * `projects` the ids of the projects added and removed. At least one part has a change.
  */
 export const configureAgentBodySchema = z
   .strictObject({
@@ -545,32 +560,44 @@ export const configureAgentBodySchema = z
       .strictObject({ ...identityChangesSchema.shape, version: z.string().min(1) })
       .optional(),
     files: agentConfigChangesSchema.optional(),
+    projects: projectChangeSchema.optional(),
     /** Required with a human's `runner: this-machine-host` change of an agent whose harness has a `localRisk` (spec §13.1). */
     acknowledgedRisk: acknowledgedRiskSchema.optional(),
   })
-  .refine((b) => b.identity !== undefined || (b.files && Object.keys(b.files).length > 0), {
-    message: "Change the identity or a file.",
-  });
+  .refine(
+    (b) =>
+      b.identity !== undefined ||
+      (b.files && Object.keys(b.files).length > 0) ||
+      (b.projects && b.projects.add.length + b.projects.remove.length > 0),
+    { message: "Change the identity, a file or a project." },
+  );
 export type ConfigureAgentBody = z.infer<typeof configureAgentBodySchema>;
 
 /** Spec §13.3a: the files saved and the identity write then failed (files are written first, so never the reverse). */
 export const IDENTITY_NOT_SAVED = "Configuration saved; identity not saved. Try again.";
 
+/** The projects saved, and what was to be saved after them didn't (projects spec §6.2). */
+export const REST_NOT_SAVED = "Couldn't save everything. The projects were saved; the rest wasn't.";
+
 /**
- * What a configure saved. `files` when files were part of the save. `identity` when the identity saved: its values and
- * version read back after the write, so a following edit needs no refetch. `failed: "identity"` (with `message`, always
- * `IDENTITY_NOT_SAVED`) when the files saved and the identity write failed: the files are the new baseline, the
- * identity stays dirty. `restart.self`: this save asks the agent to restart when idle (any identity change but the
- * colour alone, or an effective file change); `restart.reports`: the live direct reports asked to restart (a display
- * name, description, manager or handle change).
+ * What a configure saved. `saved.projects`: projects were part of the save and are saved; `projects`: those that changed,
+ * as they are now, left out when they couldn't be read. `files` when files were part of the save and saved. `identity`
+ * when the identity saved: its values and version read back after the write, so a following edit needs no refetch.
+ * `failed` comes with its `message`: `"identity"` (`IDENTITY_NOT_SAVED`) when the files saved and the identity write
+ * failed, so the files are the new baseline and the identity stays dirty; `"rest"` (`REST_NOT_SAVED`) when the projects
+ * saved and nothing after them did. `restart.self`: this save asks the agent to restart when idle (any identity change
+ * but the colour alone, or an effective file change; never for projects); `restart.reports`: the live direct reports
+ * asked to restart (a display name, description, manager or handle change).
  */
 export const configureAgentResponseSchema = z.object({
   agent: agentSummarySchema,
   files: agentConfigFilesSchema.optional(),
   identity: agentConfigResponseSchema.shape.identity.optional(),
-  saved: z.object({ identity: z.boolean(), files: z.boolean() }),
-  failed: z.literal("identity").optional(),
-  message: z.literal(IDENTITY_NOT_SAVED).optional(),
+  saved: z.object({ projects: z.boolean(), identity: z.boolean(), files: z.boolean() }),
+  // Read before the files are written, so a runner change in the same save isn't in them: the web refetches.
+  projects: z.array(projectSchema).optional(),
+  failed: z.enum(["identity", "rest"]).optional(),
+  message: z.enum([IDENTITY_NOT_SAVED, REST_NOT_SAVED]).optional(),
   restart: z.object({ self: z.boolean(), reports: z.number().int().nonnegative() }),
 });
 export type ConfigureAgentResponse = z.infer<typeof configureAgentResponseSchema>;

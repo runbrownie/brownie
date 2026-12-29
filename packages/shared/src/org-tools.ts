@@ -19,6 +19,7 @@ const principalRef = z
   .min(1)
   .max(80)
   .describe("An agent or person: their mention <@ref|handle>, ref, or @handle");
+const projectArg = z.string().trim().min(1).max(200).describe("The project's name");
 
 /**
  * The human path's `acknowledgedRisk` (spec §13.1): the harness's own local-risk id, asked for only by a harness that
@@ -83,6 +84,11 @@ export const createAgentToolSchema = z.strictObject({
       "The runner's name, e.g. this-machine-docker (sandboxed) or this-machine-host (full access to the host). Default: the profile's, else a kit's, else the team's default runner. Fixed at creation.",
     ),
   acknowledged_risk: acknowledgedRisk,
+  projects: z
+    .array(projectArg)
+    .max(100)
+    .optional()
+    .describe("Projects to add it to, by name (default: none)"),
 });
 
 /** Identity only: configuration is the agent's files, changed with write_agent_file (spec §11). */
@@ -308,7 +314,6 @@ export const deleteSecretToolSchema = z.strictObject({
 });
 
 /** Projects spec §5. Names and descriptions stay loose strings: `ProjectService` judges them. */
-const projectArg = z.string().trim().min(1).max(200).describe("The project's name");
 const projectNameArg = z.string().describe("The project's name, up to 40 characters");
 const projectDescriptionArg = z
   .string()

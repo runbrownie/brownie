@@ -65,7 +65,7 @@ test("a saved config writes the files into the cached GET and marks it for a ref
       ...was.files,
       "agent.yaml": { content: "runner: this-machine-docker\nmodel: opus\n", hash: "h2" },
     },
-    saved: { identity: false, files: true },
+    saved: { projects: false, identity: false, files: true },
     restart: { self: true, reports: 0 },
   };
   cacheConfigured(qc, refFor("ana"), r);
@@ -98,7 +98,7 @@ test("a saved identity: the cached GET takes the server's values and new version
   cacheConfigured(qc, refFor("ana"), {
     agent,
     identity,
-    saved: { identity: true, files: false },
+    saved: { projects: false, identity: true, files: false },
     restart: { self: true, reports: 0 },
   });
   expect(qc.getQueryData<AgentConfigResponse>(key)?.identity).toEqual(identity);

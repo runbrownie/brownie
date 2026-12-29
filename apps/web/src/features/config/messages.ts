@@ -107,6 +107,9 @@ export const CONFIG_PAGE_MSG = {
 /** The Identity section (spec §13.3a). */
 export const IDENTITY_COPY = {
   title: "Identity",
+  /** A Chief of Staff's projects, and a spawned agent's, around the link to its agent. */
+  chiefProjects: "Chiefs of Staff can open every project.",
+  sameProjects: "Same projects as",
   /** The raw agent.yaml tab's muted line: identity has no file. */
   rawNote: "Identity is edited on the Configuration tab.",
 } as const;
@@ -157,6 +160,8 @@ export const restartsWhenIdle = (handle: string) => `Restarts @${handle} when id
 export const restartingWhenIdle = (handle: string) => `Restarting @${handle} when idle.`;
 export const restartingWithReports = (handle: string, reports: number) =>
   `Restarting @${handle} and ${reports} running ${reports === 1 ? "report" : "reports"} when idle.`;
+/** The save bar's line for changed projects, before the save and under Saved: they never restart the agent. */
+export const projectsNote = (handle: string) => `@${handle} gets a note about its projects.`;
 /** The outcome line when the change also restarts the agent's running direct reports (spec §13.3a). */
 export const restartsWithReports = (handle: string, reports: number) =>
   `Restarts @${handle} and ${reports} running ${reports === 1 ? "report" : "reports"} when idle.`;

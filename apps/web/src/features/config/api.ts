@@ -12,6 +12,7 @@ import {
 } from "@brownie/shared";
 import { mutationOptions, type QueryClient, queryOptions } from "@tanstack/react-query";
 import { inboxQueryKey } from "@/features/inbox/api";
+import { projectsKey, projectsOptions } from "@/features/projects/api";
 import { agentDetailQueryOptions } from "@/features/session/api";
 import { apiFetch } from "@/lib/api-fetch";
 
@@ -46,13 +47,25 @@ export const profileConfigQueryOptions = (name: string) =>
     staleTime: 0,
   });
 
-/** `PUT /api/agents/:ref/configure` (spec §13.3a): Configure's one save, identity and files together. */
-export const configureAgent = (ref: string, body: ConfigureAgentBody) =>
-  apiFetch(`/api/agents/${encodeURIComponent(ref)}/configure`, {
+/**
+ * `PUT /api/agents/:ref/configure` (spec §13.3a): Configure's one save of identity, files and projects. A saved identity
+ * that the answer leaves out is read here, because the next edit is sent at its version.
+ */
+export async function configureAgent(
+  ref: string,
+  body: ConfigureAgentBody,
+): Promise<ConfigureAgentResponse> {
+  const r = await apiFetch(`/api/agents/${encodeURIComponent(ref)}/configure`, {
     method: "PUT",
     body,
     schema: configureAgentResponseSchema,
   });
+  if (!r.saved.identity || r.identity) return r;
+  const read = await apiFetch(agentPath(ref), { schema: agentConfigResponseSchema }).catch(
+    () => undefined,
+  );
+  return read ? { ...r, identity: read.identity } : r;
+}
 
 export const putProfileConfig = (name: string, body: PutProfileConfigBody) =>
   apiFetch(profilePath(name), { method: "PUT", body, schema: putProfileConfigResponseSchema });
@@ -70,7 +83,8 @@ export const configureAgentMutation = (ref: string) =>
  * After a save: what saved replaces the cached GET at once (the files as written; the identity and its new version as
  * the server read them back), so an edit right after a save is sent at the new version without waiting for a refetch.
  * `issues`, `effective` and `status` come only from the GET, so the query is invalidated and refetches them. The
- * agent's detail takes the saved agent, and the lists that show its name and colour refetch.
+ * agent's detail takes the saved agent, and the lists that show its name and colour refetch. The changed projects
+ * replace those in the list, which is always read again.
  */
 export function cacheConfigured(qc: QueryClient, ref: string, r: ConfigureAgentResponse) {
   const { queryKey } = agentConfigQueryOptions(ref);
@@ -83,9 +97,27 @@ export function cacheConfigured(qc: QueryClient, ref: string, r: ConfigureAgentR
     d ? { ...d, agent: a } : d,
   );
   void qc.invalidateQueries({ queryKey: agentDetailQueryOptions(ref).queryKey, exact: true });
+  if (r.projects?.length) {
+    const changed = new Map(r.projects.map((p) => [p.id, p]));
+    qc.setQueryData(
+      projectsOptions.queryKey,
+      (list) => list && { ...list, projects: list.projects.map((p) => changed.get(p.id) ?? p) },
+    );
+  }
+  rereadProjects(qc);
   if (r.saved.identity) {
     void qc.invalidateQueries({ queryKey: ["agents"] });
     // The Inbox chat rows carry the agent's name and colour.
     void qc.invalidateQueries({ queryKey: inboxQueryKey });
   }
+}
+
+/** Reads the projects again after a save. A read of the list that began before it is dropped, also with no page on it. */
+export function rereadProjects(qc: QueryClient) {
+  const { queryKey } = projectsOptions;
+  void qc.invalidateQueries({ queryKey, exact: true, refetchType: "all" });
+  void qc.invalidateQueries({
+    queryKey: projectsKey,
+    predicate: (q) => q.queryKey.length > queryKey.length,
+  });
 }

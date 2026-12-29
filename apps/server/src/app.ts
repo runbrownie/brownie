@@ -1256,6 +1256,7 @@ export async function buildApp(config: Config, deps: AppDeps): Promise<FastifyIn
     runtimes,
     configChanges,
     agents,
+    projects: app.projects,
     log: app.log,
     harnesses,
     secretValue: (key) => secretValue(deps.db, vault, key),

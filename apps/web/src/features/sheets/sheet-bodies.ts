@@ -5,6 +5,7 @@ import { kitsQueryOptions } from "@/features/kits/api";
 import { pushDevicesQueryOptions } from "@/features/notifications/api";
 import { principalsQueryOptions } from "@/features/principals/api";
 import { profileQueryOptions, profilesQueryOptions } from "@/features/profiles/api";
+import { projectsOptions } from "@/features/projects/api";
 import { runnersQueryOptions } from "@/features/runners/api";
 import { scheduleDetailOptions } from "@/features/schedules/api";
 import { agentsListQueryOptions } from "@/features/session/api";
@@ -47,6 +48,14 @@ function warm<TData, TError, TKey extends QueryKey>(
   void qc.prefetchQuery({ ...opts, staleTime: PREFETCH_FRESH_MS });
 }
 
+const newProject: Entry = {
+  load: () => import("@/features/projects/new-project-sheet"),
+  prefetch(qc) {
+    warm(qc, agentsListQueryOptions("exclude"));
+  },
+  title: "New project",
+};
+
 export const sheetBodies: { [K in SheetKind]?: Entry } = {
   "new-agent": {
     load: () => import("@/features/agents/new-agent-sheet"),
@@ -59,6 +68,7 @@ export const sheetBodies: { [K in SheetKind]?: Entry } = {
       warm(qc, agentsListQueryOptions("exclude"));
       warm(qc, agentsListQueryOptions("only"));
       warm(qc, usersQueryOptions);
+      warm(qc, projectsOptions);
       if (spec.profile) warm(qc, { ...profileQueryOptions(spec.profile), retry: false });
     },
     title: "New agent",
@@ -111,13 +121,9 @@ export const sheetBodies: { [K in SheetKind]?: Entry } = {
     },
     title: "New kit",
   },
-  "new-project": {
-    load: () => import("@/features/projects/new-project-sheet"),
-    prefetch(qc) {
-      warm(qc, agentsListQueryOptions("exclude"));
-    },
-    title: "New project",
-  },
+  "new-project": newProject,
+  // Opened from a page for its result.
+  "add-project": newProject,
   "add-credential": {
     load: () => import("./setup-sheets").then((m) => ({ default: m.AddCredentialSheet })),
     prefetch(qc) {

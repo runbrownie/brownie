@@ -5,6 +5,7 @@ import {
   type Actor,
   type AgentConfigFile,
   type AgentConfigResponse,
+  type AgentSummary,
   actsAsHuman,
   BROWSER_PROXY_MSG,
   browserUnsupportedMessage,
@@ -22,7 +23,9 @@ import {
   MCP_SECRET_MSG,
   PROXY_PASSWORD_REFUSED,
   type ProfileIssue,
+  type Project,
   planMcpSecrets,
+  REST_NOT_SAVED,
   type SysboxSupport,
   type UnsupportedReason,
 } from "@brownie/shared";
@@ -42,6 +45,7 @@ import {
   principalById,
 } from "../principals/principal-store.ts";
 import { SYSTEM, type Viewer, viewerOfActor } from "../principals/viewer.ts";
+import type { ProjectChange, ProjectService } from "../projects/project-service.ts";
 import { redactOutput } from "../redact.ts";
 import type { RunnerRegistry } from "../runners/registry.ts";
 import { runnerView } from "../runners/view.ts";
@@ -78,6 +82,22 @@ type FilePlan = { row: AgentRecord; changes: ConfigChangesInput };
 
 /** What a file write applied (`ConfigChanges.configSaved`): the change lines, and whether a restart check was scheduled. */
 type FilesSaved = { files: AgentConfigFiles; changes: string[]; restartChecked: boolean };
+
+/** What a save wrote of its files and identity. `plan` when the identity was part of it. */
+type PartsSaved = {
+  saved?: FilesSaved | undefined;
+  identitySaved: boolean;
+  plan?: UpdatePlan;
+  identity?: AgentConfigResponse["identity"] | undefined;
+};
+
+/** `PartsSaved` with the row, and what a save with projects adds to it. */
+type ConfigureDone = PartsSaved & {
+  row: AgentRecord;
+  /** The projects saved: the agent as read before them, and those that changed. */
+  withProjects?: { summary: AgentSummary; changed: Project[] | undefined };
+  restFailed?: true;
+};
 
 /** What the service reads of a loaded runtime: whether a process runs, and a pending restart with what it applies. */
 export interface ConfigRuntimes {
@@ -164,6 +184,11 @@ export class ConfigService {
       configChanges: Pick<ConfigChanges, "configSaved" | "checkRestart" | "currentOf">;
       /** The identity half of a configure: its checks and restart set are `AgentService.planUpdate`'s. */
       agents: Pick<AgentService, "planUpdate" | "writePlan" | "summary">;
+      /**
+       * The projects half of a configure. Its job runs in the lists' queue while the save holds the agent's config lock,
+       * so nothing in that queue may take one.
+       */
+      projects: Pick<ProjectService, "changeForAgent">;
       log: Pick<RuntimeLog, "error">;
       /** Judges an effort against the model (spec §13.6); without it no effort is checked. */
       harnesses?: Pick<HarnessRegistry, "get">;
@@ -701,12 +726,13 @@ export class ConfigService {
   }
 
   /**
-   * `PUT /api/agents/:ref/configure` (spec §13.3a): identity and files in one save. Under the agent's config lock,
-   * every check runs before any write: the identity version, the identity rules (`AgentService.planUpdate`: fields,
-   * the manager, no cycle, the handle free) and the files (`checkFiles`). Then the files are
-   * written, then the identity row in its transaction. Files first: once they are written only the identity write can
-   * fail, and that is a 200 with `failed: "identity"` (the files are the new baseline). The event, notice and restart
-   * cover exactly what saved.
+   * `PUT /api/agents/:ref/configure` (spec §13.3a): identity, files and projects in one save. Under the agent's config
+   * lock, every check runs before any write: the identity version, the identity rules (`AgentService.planUpdate`:
+   * fields, the manager, no cycle, the handle free) and the files (`checkFiles`). Then the projects are saved, as one
+   * step whose failure is the save's, and the identity rules and files, if any, are checked again. Then the files are
+   * written, then the identity row in its transaction. Once the projects are saved the answer is 200, with `failed: "rest"` when
+   * nothing after them saved. Once the files are written only the identity write can fail, and that is a 200 with
+   * `failed: "identity"` (the files are the new baseline). The event, notice and restart cover exactly what saved.
    */
   async configure(
     ref: string,
@@ -717,7 +743,8 @@ export class ConfigService {
     const identity = body.identity
       ? (({ version, ...fields }) => ({ fields, version }))(body.identity)
       : undefined;
-    return this.configureAt(ref, identity, body.files, actor, warnings, body.acknowledgedRisk);
+    const { files, projects, acknowledgedRisk } = body;
+    return this.configureAt(ref, { identity, files, projects, acknowledgedRisk }, actor, warnings);
   }
 
   /**
@@ -730,60 +757,73 @@ export class ConfigService {
     actor: Actor,
     warnings: string[] = [],
   ): Promise<ConfigureAgentResponse> {
-    return this.configureAt(ref, { fields, version: null }, undefined, actor, warnings);
+    return this.configureAt(ref, { identity: { fields, version: null } }, actor, warnings);
   }
 
-  /** `version: null`: whatever the row holds under the lock. */
   private async configureAt(
     ref: string,
-    identity: { fields: IdentityChanges; version: string | null } | undefined,
-    files: ConfigChangesInput | undefined,
+    parts: {
+      /** `version: null`: whatever the row holds under the lock. */
+      identity?: { fields: IdentityChanges; version: string | null } | undefined;
+      files?: ConfigChangesInput | undefined;
+      projects?: ProjectChange | undefined;
+      acknowledgedRisk?: string | undefined;
+    },
     actor: Actor,
     warnings: string[],
-    acknowledgedRisk?: string,
   ): Promise<ConfigureAgentResponse> {
+    const { identity, files, acknowledgedRisk } = parts;
+    const change =
+      parts.projects && parts.projects.add.length + parts.projects.remove.length > 0
+        ? parts.projects
+        : undefined;
     const viewer = await viewerOfActor(this.d.db, actor);
     const stale = await this.rowByRef(ref, viewer);
     this.assertConfigurable(stale);
-    const done = await this.d.lock.run(await ownerRef(this.d.db, stale), async () => {
+    const owner = await ownerRef(this.d.db, stale);
+    const done = await this.d.lock.run(owner, async (): Promise<ConfigureDone> => {
       // Read under the lock: the version is checked against the row as it is now.
       const row = await this.rowByRef(ref, viewer);
       this.assertConfigurable(row);
       if (identity && identity.version !== null && identity.version !== identityVersion(row))
         throw new ApiError(409, "config_stale", CONFIG_STALE);
-      const plan: UpdatePlan | undefined = identity
-        ? await this.d.agents.planUpdate(ref, identity.fields, actor, warnings)
-        : undefined;
-      const filePlan =
-        files && Object.keys(files).length
-          ? await this.checkFiles(row, files, actor, acknowledgedRisk)
-          : undefined;
+      const check = async (of: AgentRecord, found: string[]) => ({
+        plan: identity
+          ? await this.d.agents.planUpdate(ref, identity.fields, actor, found)
+          : undefined,
+        filePlan:
+          files && Object.keys(files).length
+            ? await this.checkFiles(of, files, actor, acknowledgedRisk)
+            : undefined,
+        actor,
+        viewer,
+      });
+      const save = await check(row, warnings);
+      if (!change) return { ...(await this.saveParts(row, save, false)), row };
 
-      // With an identity write the file's restart check is deferred until after it (below): a restart begun here could
-      // start the agent again before the identity row is written.
-      const saved = filePlan ? await this.writeFiles(filePlan, actor, Boolean(plan)) : undefined;
-      if (!plan) return { saved, identitySaved: false, row };
+      // Read before the projects: the answer carries an agent even if no later read succeeds.
+      const summary = await this.d.agents.summary(ref, viewer);
+      const changed = await this.d.projects.changeForAgent(actor, row.id, change);
+      const kept = { row, withProjects: { summary, changed } };
+      // Projects alone: nothing is left to save, so nothing is left to check.
+      if (!save.plan && !save.filePlan) return { ...kept, identitySaved: false };
       try {
-        await this.d.agents.writePlan(plan);
+        // The wait can be long and other agents' saves don't take this lock: everything is checked again.
+        const now = await this.rowByRef(ref, viewer);
+        this.assertConfigurable(now);
+        const found: string[] = [];
+        const again = await check(now, found);
+        warnings.push(...found.filter((w) => !warnings.includes(w)));
+        return { ...kept, ...(await this.saveParts(now, again, true)) };
       } catch (err) {
-        // Nothing was written: the error is the save's. Otherwise the files stand and only identity stays dirty.
-        if (!saved) throw err;
         this.d.log.error(
           { err, agent: row.handle },
-          "configure: identity not saved after the files",
+          "configure: the rest not saved after the projects",
         );
-        return { saved, identitySaved: false, plan, row };
+        return { ...kept, identitySaved: false, restFailed: true };
       }
-      // Read back under the lock: the version a following configure sends, with no refetch between.
-      return {
-        saved,
-        identitySaved: true,
-        plan,
-        row,
-        identity: await this.identityOf(await this.rowByRef(ref, viewer)),
-      };
     });
-    // After the lock: the refresh, peer events and restart requests go through the runtimes. Both writes are
+    // After the lock: the refresh, peer events and restart requests go through the runtimes. The writes are
     // committed, so a failure here is logged and the save still stands (like the identity-failure path).
     let after: Awaited<ReturnType<UpdatePlan["after"]>> | undefined;
     if (done.identitySaved && done.plan) {
@@ -799,22 +839,86 @@ export class ConfigService {
     // asked for the agent's restart it carried the check (above); otherwise (a colour alone, a failed identity write)
     // it is made here. Either way it joins the one pending restart and gives it the file lines.
     if (identity && done.saved?.restartChecked && !after?.restart.filesChecked)
-      await this.d.configChanges.checkRestart(done.row, actor);
+      try {
+        await this.d.configChanges.checkRestart(done.row, actor);
+      } catch (err) {
+        this.d.log.error({ err, agent: done.row.handle }, "configure: the restart check failed");
+      }
     const filesRestart = Boolean(done.saved?.changes.length || done.saved?.restartChecked);
+    const summary = async () => {
+      try {
+        return await this.d.agents.summary(ref, viewer);
+      } catch (err) {
+        if (!done.withProjects) throw err;
+        this.d.log.error({ err, agent: done.row.handle }, "configure: reading the agent failed");
+        return done.withProjects.summary;
+      }
+    };
+    // Always the spec copy: the cause is logged above, never sent.
+    const failed: Pick<ConfigureAgentResponse, "failed" | "message"> = done.restFailed
+      ? { failed: "rest", message: REST_NOT_SAVED }
+      : identity && !done.identitySaved
+        ? { failed: "identity", message: IDENTITY_NOT_SAVED }
+        : {};
     return {
-      agent: after?.agent ?? (await this.d.agents.summary(ref, viewer)),
+      agent: after?.agent ?? (await summary()),
       ...(done.saved ? { files: done.saved.files } : {}),
       ...(done.identity ? { identity: done.identity } : {}),
-      saved: { identity: done.identitySaved, files: done.saved !== undefined },
-      // Always the spec copy: the cause is logged above, never sent.
-      ...(identity && !done.identitySaved
-        ? { failed: "identity" as const, message: IDENTITY_NOT_SAVED }
-        : {}),
+      ...(done.withProjects?.changed ? { projects: done.withProjects.changed } : {}),
+      saved: {
+        projects: change !== undefined,
+        identity: done.identitySaved,
+        files: done.saved !== undefined,
+      },
+      ...failed,
       restart: {
         self: Boolean(after?.restart.self) || filesRestart,
         reports: after?.restart.reports ?? 0,
       },
     };
+  }
+
+  /**
+   * Writes a save's checked files, then its identity; the caller holds the agent's lock. Throws when nothing is known
+   * to be saved, or, without projects, when the identity can't be read back. `projectsSaved`: the save's projects are
+   * in already.
+   */
+  private async saveParts(
+    row: AgentRecord,
+    {
+      plan,
+      filePlan,
+      actor,
+      viewer,
+    }: {
+      plan: UpdatePlan | undefined;
+      filePlan: FilePlan | undefined;
+      actor: Actor;
+      viewer: Viewer;
+    },
+    projectsSaved: boolean,
+  ): Promise<PartsSaved> {
+    // With an identity write the file's restart check is deferred until after it: a restart begun here could start the
+    // agent again before the identity row is written.
+    const saved = filePlan ? await this.writeFiles(filePlan, actor, Boolean(plan)) : undefined;
+    if (!plan) return { saved, identitySaved: false };
+    try {
+      await this.d.agents.writePlan(plan);
+    } catch (err) {
+      // No files either: the error stands. Otherwise the files stand and only identity stays dirty.
+      if (!saved) throw err;
+      this.d.log.error({ err, agent: row.handle }, "configure: identity not saved after the files");
+      return { saved, identitySaved: false, plan };
+    }
+    // Read back under the lock: the version a following configure sends, with no refetch between.
+    try {
+      const identity = await this.identityOf(await this.rowByRef(row.ref, viewer));
+      return { saved, identitySaved: true, plan, identity };
+    } catch (err) {
+      if (!projectsSaved) throw err;
+      this.d.log.error({ err, agent: row.handle }, "configure: reading the identity back failed");
+      return { saved, identitySaved: true, plan };
+    }
   }
 
   /**

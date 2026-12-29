@@ -9,6 +9,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
+import { projectsOptions } from "@/features/projects/api";
 import { json, mockApi } from "@/test/mock-api";
 import { refFor } from "@/test/refs";
 import { agentSummary } from "@/test/session-fixtures";
@@ -65,7 +66,7 @@ const configured = (
 ): ConfigureAgentResponse => ({
   agent: agentSummary({ handle: "ana", displayName: "Ana" }),
   ...(files ? { files } : {}),
-  saved: { identity: false, files: files !== undefined },
+  saved: { projects: false, identity: false, files: files !== undefined },
   restart: { self: false, reports: 0 },
   ...over,
 });
@@ -85,6 +86,8 @@ function setupAgent(data = loaded()) {
   qc.setQueryData(agentConfigQueryOptions(ANA).queryKey, data);
   // No refetch on mount: each test says when the GET runs (a save, a reload).
   qc.setQueryDefaults(agentConfigQueryOptions(ANA).queryKey, { refetchOnMount: false });
+  qc.setQueryData(projectsOptions.queryKey, { projects: [], everyone: { blocked: false } });
+  qc.setQueryDefaults(projectsOptions.queryKey, { refetchOnMount: false });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={qc}>{children}</QueryClientProvider>
   );
@@ -460,7 +463,7 @@ test("save: one request with identity.version and only the changed fields and fi
           {
             agent: agentSummary({ handle: "ana", displayName: "Ana B" }),
             identity: savedIdentity({ displayName: "Ana B" }, "v2"),
-            saved: { identity: true, files: true },
+            saved: { projects: false, identity: true, files: true },
             restart: { self: true, reports: 0 },
           },
         ),
@@ -492,7 +495,7 @@ test("save: an identity-only change sends no files", async () => {
       json(
         configured(undefined, {
           identity: savedIdentity({ color: 5 }, "v2"),
-          saved: { identity: true, files: false },
+          saved: { projects: false, identity: true, files: false },
         }),
       ),
     [`GET ${URL}`]: () => new Promise(() => {}),
@@ -519,7 +522,10 @@ function identityServer() {
       n += 1;
       current = { values: { ...current.values, ...fields }, version: `v${n}` };
       return json(
-        configured(undefined, { identity: current, saved: { identity: true, files: false } }),
+        configured(undefined, {
+          identity: current,
+          saved: { projects: false, identity: true, files: false },
+        }),
       );
     },
     // The refetch never lands: what follows the save runs on the response alone.
@@ -560,7 +566,7 @@ test("an identity edit made while a save is in flight stays, against the server'
               configured(undefined, {
                 // The server's values, not what was sent: the save is the base of the edit that follows.
                 identity: savedIdentity({ displayName: "Ana Server" }, "v2"),
-                saved: { identity: true, files: false },
+                saved: { projects: false, identity: true, files: false },
               }),
             ),
           );
@@ -582,7 +588,12 @@ test("an identity edit made while a save is in flight stays, against the server'
   expect(result.current.identity.saved.displayName).toBe("Ana Server");
   expect(result.current.identity.changed).toEqual(["displayName", "description"]);
   api.on(`PUT ${CONF}`, () =>
-    json(configured(undefined, { saved: { identity: true, files: false } })),
+    json(
+      configured(undefined, {
+        identity: savedIdentity({ displayName: "Ana B", description: "Reviews code." }, "v3"),
+        saved: { projects: false, identity: true, files: false },
+      }),
+    ),
   );
   await act(async () => {
     await result.current.actions.save();

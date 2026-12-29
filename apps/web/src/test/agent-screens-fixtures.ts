@@ -157,6 +157,7 @@ export function mockWorld(w: World = {}): MockApi {
     "GET /api/profiles": () =>
       json({ dir: "/h/of/profiles", profiles: w.profiles ?? [profileSummary("lead")] }),
     "GET /api/secrets": () => json({ secrets: w.secrets ?? [] }),
+    "GET /api/projects": () => json({ projects: [], everyone: { blocked: false } }),
     "GET /api/users": () => json({ users: w.users ?? [] }),
     "GET /api/settings/team": () => json(teamSettings(w.team)),
     "GET /api/runners": () => json(w.runners ?? runnersBody()),

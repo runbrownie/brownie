@@ -3,14 +3,15 @@ import {
   type CreatedProject,
   cleanProjectName,
   PROJECT_NAME_MESSAGES,
+  type Project,
+  projectNameKey,
   projectNameProblem,
   shortList,
 } from "@brownie/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
-import { Plus, X } from "lucide-react";
+import { Plus } from "lucide-react";
 import { type FormEvent, useRef, useState } from "react";
-import { flushSync } from "react-dom";
 import { AgentChip } from "@/components/agent-chip";
 import { FieldShell } from "@/components/field-shell";
 import { useOutcome } from "@/components/forms/form-outcome";
@@ -23,7 +24,13 @@ import { useHandle } from "@/features/agents/use-agent-index";
 import { usePrincipalLookup } from "@/features/principals/use-principal";
 import { AccessWarning } from "@/features/projects/access-warning";
 import { AgentsPicker, type Assignable, useAssignable } from "@/features/projects/agents-picker";
-import { createProject, projectOptions, projectsKey } from "@/features/projects/api";
+import {
+  createProject,
+  projectOptions,
+  projectsKey,
+  projectsOptions,
+} from "@/features/projects/api";
+import { PickedChip, PickedChips } from "@/features/projects/picked-chips";
 import {
   descriptionProblem,
   Optional,
@@ -42,7 +49,13 @@ import {
 import { useFocusOnOpen } from "@/features/sheets/focus-on-open";
 import { SheetFormFooter } from "@/features/sheets/form-footer";
 import type { BodyProps } from "@/features/sheets/sheet-bodies";
-import { closeSheet, getSheetState, openSheet } from "@/features/sheets/sheet-store";
+import {
+  type ChildSpec,
+  closeSheet,
+  completeChild,
+  getSheetState,
+  openSheet,
+} from "@/features/sheets/sheet-store";
 
 const NEW_PROJECT = { kind: "new-project" } as const;
 const FIELDS: readonly ProjectField[] = ["name", "description"];
@@ -52,6 +65,14 @@ const HOST_LINE_ID = "new-project-host";
 type Values = ProjectValues & { agents: string[] };
 const blank = (): Values => ({ name: "", description: "", agents: [] });
 
+/** With the project, by name as the server lists them. */
+function withProject(list: Project[], project: Project): Project[] {
+  const others = list.filter((p) => p.id !== project.id);
+  const key = projectNameKey(project.name);
+  const after = others.findIndex((p) => projectNameKey(p.name) > key);
+  return others.toSpliced(after < 0 ? others.length : after, 0, project);
+}
+
 /** The server's reason when it has one the person can act on. */
 const failureText = (err: unknown): string =>
   err instanceof ApiError && err.status < 500 && err.code !== "validation_error"
@@ -59,10 +80,14 @@ const failureText = (err: unknown): string =>
     : "Couldn't create the project. Try again.";
 
 /**
- * The New project sheet. A success opens the project's page. A result that arrives after the sheet was closed is a toast,
+ * The New project sheet. A success opens the project's page, or for "add-project" gives the page that asked its id. A result that arrives after the sheet was closed is a toast,
  * and never a navigation; it clears the draft only if that still holds what was sent, as New task's does.
  */
-export default function NewProjectSheet({ sheetId, close }: BodyProps<typeof NEW_PROJECT>) {
+export default function NewProjectSheet({
+  spec,
+  sheetId,
+  close,
+}: BodyProps<typeof NEW_PROJECT | Extract<ChildSpec, { kind: "add-project" }>>) {
   const draft = useSheetDraft<Values>("new-project", blank);
   const [v, setV] = useState<Values>(draft.start);
   const [restored, setRestored] = useState(draft.restored);
@@ -106,15 +131,23 @@ export default function NewProjectSheet({ sheetId, close }: BodyProps<typeof NEW
 
   function done({ project, notAdded }: CreatedProject, sent: unknown) {
     qc.setQueryData(projectOptions(project.id).queryKey, project);
+    // In the list at once, so that the page it is given to can show it. The refetch drops a read that began before.
+    qc.setQueryData(
+      projectsOptions.queryKey,
+      (list) => list && { ...list, projects: withProject(list.projects, project) },
+    );
     void qc.invalidateQueries({ queryKey: projectsKey });
     const here = getSheetState().parent?.id === sheetId;
     if (here) {
       clearDraft("new-project");
-      close();
-      openProject(project.id);
+      if (spec.kind === "add-project") completeChild(sheetId, project.id);
+      else {
+        close();
+        openProject(project.id);
+      }
     } else if (
       clearDraftIf("new-project", sent) &&
-      getSheetState().parent?.kind === "new-project"
+      ["new-project", "add-project"].includes(getSheetState().parent?.kind ?? "")
     ) {
       closeSheet();
     }
@@ -261,17 +294,8 @@ function AgentsField({
   agents: Assignable[];
   onChange(picked: string[]): void;
 }) {
-  const chips = useRef<HTMLUListElement>(null);
   const hosts = agents.filter((a) => a.host && picked.includes(a.ref));
   const [host] = hosts;
-  const remove = (ref: string) => {
-    const at = picked.indexOf(ref);
-    flushSync(() => onChange(picked.filter((p) => p !== ref)));
-    // The next chip's button, else the previous one's, else Add.
-    const left = chips.current?.querySelectorAll("button");
-    const next = left?.[Math.min(at, left.length - 1)] ?? document.getElementById(ADD_ID);
-    next?.focus();
-  };
   return (
     <FieldShell
       name="project-agents"
@@ -308,15 +332,11 @@ function AgentsField({
         )
       }
     >
-      {() =>
-        picked.length > 0 && (
-          <ul ref={chips} aria-label="Picked agents" className="flex min-w-0 flex-wrap gap-1.5">
-            {picked.map((ref) => (
-              <PickedAgent key={ref} agentRef={ref} onRemove={() => remove(ref)} />
-            ))}
-          </ul>
-        )
-      }
+      {() => (
+        <PickedChips label="Picked agents" picked={picked} addId={ADD_ID} onChange={onChange}>
+          {(ref, remove) => <PickedAgent key={ref} agentRef={ref} onRemove={remove} />}
+        </PickedChips>
+      )}
     </FieldShell>
   );
 }
@@ -324,19 +344,8 @@ function AgentsField({
 function PickedAgent({ agentRef, onRemove }: { agentRef: string; onRemove(): void }) {
   const handle = useHandle(agentRef);
   return (
-    <li className="inline-flex max-w-full min-w-0 items-center rounded-md border border-input pl-1.5 text-sm">
+    <PickedChip value={agentRef} removeLabel={`Remove @${handle}`} onRemove={onRemove}>
       <AgentChip agentRef={agentRef} size={16} inline handleInTooltip />
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        inForm
-        aria-label={`Remove @${handle}`}
-        className="shrink-0 text-muted-foreground"
-        onClick={onRemove}
-      >
-        <X aria-hidden="true" />
-      </Button>
-    </li>
+    </PickedChip>
   );
 }

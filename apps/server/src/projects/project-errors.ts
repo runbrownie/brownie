@@ -59,6 +59,17 @@ export const createFailed = (err: unknown): unknown =>
     ? new ApiError(503, "project_drive_failed", "Couldn't create the project. Try again.")
     : err;
 
+/** As `createFailed`, when Configure's save failed at the project with this folder. */
+export function saveFailed(folder: string, err: unknown): unknown {
+  if (!fromDrive(err)) return err;
+  if (!(err instanceof FolderBlockedError))
+    return new ApiError(503, "project_drive_failed", "Couldn't save. Try again.");
+  return new ApiError(409, "project_blocked", `Couldn't save. ${needsRepair(folder)}`, {
+    folder,
+    stillHasAccess: err.stillHasAccess,
+  });
+}
+
 /** As `createFailed`, when changing who has access failed: adding or removing the agents with these handles. */
 export function accessFailed(
   verb: "add" | "remove",

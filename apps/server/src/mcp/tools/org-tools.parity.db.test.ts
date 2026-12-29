@@ -706,6 +706,8 @@ describe("no tool can set a secret value", () => {
         delete args.from_agent;
         delete args.credential;
       }
+      // A project of no name stops create_agent before AgentService.create.
+      if (tl.name === "create_agent") delete args.projects;
       results.push({ name: tl.name, text: await call(tl.name, args), sentinel });
     }
     expectUnchanged(before, await snapshot(), new Set(), []);
@@ -742,6 +744,8 @@ describe("no tool can set a secret value", () => {
         delete args.from_agent;
         delete args.credential;
       }
+      // A project of no name stops create_agent before AgentService.create.
+      if (tl.name === "create_agent") delete args.projects;
       if (tl.name === "rename_secret") renamed.add(String(args.key));
       results.push({ name: tl.name, text: await call(tl.name, args) });
     }

@@ -56,6 +56,8 @@ export type CreateDraft = {
   description: string;
   kits: string[];
   maySpawn: string[];
+  /** The ids of the picked projects. No profile fills it. */
+  projects: string[];
   /** What the picked profile filled, by field, and its own values (for the body's diff). */
   /** `runnerRefused`: the profile named a runner that can't be used, so the form's own runner is sent. */
   filledBy: Partial<Record<FilledField, string>> & { kits?: string[]; runnerRefused?: string };
@@ -82,6 +84,7 @@ export function blankDraft(): CreateDraft {
     description: "",
     kits: [],
     maySpawn: [],
+    projects: [],
     filledBy: {},
   };
 }
@@ -267,6 +270,7 @@ export function pickProfile(
     description,
     kits: [...kept, ...added],
     maySpawn: d.maySpawn,
+    projects: d.projects,
     filledBy,
     ...(p
       ? {
@@ -405,6 +409,7 @@ export function toCreateBody(
   // The server never reads a profile's credential, so the effective pick (profile fill or sole credential) is sent.
   if (choices.credential) body.credential = choices.credential;
   if (d.maySpawn.length > 0) body.maySpawn = d.maySpawn;
+  if (d.projects.length > 0) body.projects = d.projects;
   if (runner) body.runner = runner;
   if (ctx.localRisk && ctx.runner?.capabilities.sandboxed === false && d.acknowledged)
     body.acknowledgedRisk = ctx.localRisk;

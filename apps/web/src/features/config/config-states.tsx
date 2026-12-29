@@ -21,7 +21,7 @@ import {
   undoRenameLabel,
 } from "./messages";
 
-const LINK =
+export const LINK =
   "text-foreground underline underline-offset-4 decoration-muted-foreground hover:decoration-ring";
 
 /** The status region's rename line after a save that renamed the agent (spec §13.3a), with its Undo. */

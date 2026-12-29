@@ -1,15 +1,23 @@
-import { type AgentSummary, ApiError, type CreateAgentBody } from "@brownie/shared";
+import {
+  type AgentSummary,
+  ApiError,
+  type CreateAgentBody,
+  type CreatedAgent,
+  shortList,
+} from "@brownie/shared";
 import { useQueryClient, useSuspenseQueries } from "@tanstack/react-query";
 import { Link, useRouter } from "@tanstack/react-router";
 import { type FormEvent, useEffect, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { SheetBody } from "@/components/ui/sheet";
 import { notify } from "@/components/ui/toaster";
+import { visibleControls } from "@/components/untrusted-text";
 import { createAgent } from "@/features/agents/api";
 import { CreateAgentForm } from "@/features/agents/create-agent-form";
 import { useCreateAgentState } from "@/features/agents/use-create-agent-state";
 import { useHarnessOptions } from "@/features/harnesses/use-harness-options";
 import { profilesQueryOptions } from "@/features/profiles/api";
+import { projectsKey } from "@/features/projects/api";
 import { RUNNER_COPY } from "@/features/runners/messages";
 import { requestComposerFocus } from "@/features/session/session-commands";
 import { credentialsQueryOptions, teamSettingsQueryOptions } from "@/features/settings/api";
@@ -31,7 +39,7 @@ type Spec = { kind: "new-agent"; profile?: string; manager?: string };
 const SHEET_CONTENT = "[data-slot=sheet-content], [data-slot=drawer-content]";
 
 /**
- * The New agent sheet body (spec §13.1, §17.1): Start from, the harness cards, Model and Effort, the Runner with its Image, the credential, the display name and handle, a manager, then everything else under More
+ * The New agent sheet body (spec §13.1, §17.1): Start from, the harness cards, Model and Effort, the Runner with its Image, the credential, the display name and handle, a manager, its projects, then everything else under More
  * options with a one-line summary of its defaults. It renders once the credentials, profiles and team settings
  * have answered (whether local is allowed decides its fields; the host's skeleton holds until then). Each open is a fresh form instance over the `new-agent` draft.
  */
@@ -115,9 +123,13 @@ function NewAgentForm({ spec, sheetId }: BodyProps<Spec>) {
     const snapshot = peekDraft("new-agent");
     const generation = draftGeneration();
     let agent: AgentSummary;
+    let notAdded: CreatedAgent["notAdded"];
     try {
-      agent = await createAgent(body);
+      ({ agent, notAdded } = await createAgent(body));
     } catch (err) {
+      // Before the form reads the error: the list without the project that is gone.
+      if (err instanceof ApiError && err.code === "project_not_found")
+        await qc.invalidateQueries({ queryKey: projectsKey });
       // Dismissed while creating: the error has no form to land in. The draft is kept for "Open form". Nothing is
       // said after a sign-out: the result belongs to the old session.
       if (!stillOpen() && draftGeneration() === generation)
@@ -131,6 +143,25 @@ function NewAgentForm({ spec, sheetId }: BodyProps<Spec>) {
       throw err;
     }
     if (draftGeneration() !== generation) return;
+    if (body.projects) void qc.invalidateQueries({ queryKey: projectsKey });
+    /** Says which projects it isn't on, in a toast that stays. */
+    const sayNotAdded = () => {
+      const names = shortList(notAdded.map((p) => visibleControls(p.name)));
+      const them = notAdded.length === 1 ? "it" : "them";
+      notify({
+        text: `@${agent.handle} was created, but couldn't be added to ${names}. Add ${them} in Configure.`,
+        durationMs: Number.POSITIVE_INFINITY,
+        action: {
+          label: "Configure",
+          run: () =>
+            void router.navigate({
+              to: "/agents/$ref/config",
+              params: { ref: agent.ref },
+              search: { section: "identity" },
+            }),
+        },
+      });
+    };
     const open = () => {
       void router.navigate({ to: "/agents/$ref/chat", params: { ref: agent.ref } });
       requestComposerFocus(agent.ref);
@@ -144,6 +175,7 @@ function NewAgentForm({ spec, sheetId }: BodyProps<Spec>) {
       closeSheet();
       if (body.harness) remember(body.harness);
       open();
+      if (notAdded.length > 0) sayNotAdded();
       arrival = refreshed
         .then(() => rowWhenShown(agent.ref))
         .then((row) => {
@@ -162,9 +194,12 @@ function NewAgentForm({ spec, sheetId }: BodyProps<Spec>) {
         closeSheet();
       arrival = refreshed
         .then(() => afterSheetClosed(() => {}))
-        .then(() =>
-          notify({ text: `Created @${agent.handle}`, action: { label: "Open", run: open } }),
-        )
+        .then(() => {
+          // Signed out while the list was refreshing.
+          if (draftGeneration() !== generation) return;
+          if (notAdded.length > 0) sayNotAdded();
+          else notify({ text: `Created @${agent.handle}`, action: { label: "Open", run: open } });
+        })
         .finally(() => arrivals.delete(arrival));
     }
     arrivals.add(arrival);
@@ -188,6 +223,7 @@ function NewAgentForm({ spec, sheetId }: BodyProps<Spec>) {
           <CreateAgentForm.Credential />
           <CreateAgentForm.Identity />
           <CreateAgentForm.Manager />
+          <CreateAgentForm.Projects />
           <CreateAgentForm.More />
         </fieldset>
       </SheetBody>

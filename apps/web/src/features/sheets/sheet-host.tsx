@@ -7,6 +7,7 @@ import {
   type ReactNode,
   Suspense,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -122,6 +123,16 @@ function SheetLayer({
   const content = useRef<HTMLDivElement | null>(null);
   /** What had focus when the sheet opened (a row's menu button, a header button): Close returns there. */
   const opener = useRef<HTMLElement | null>(null);
+  // Read before any effect: a body whose chunk is loaded focuses its first field before the open auto focus below. Each
+  // open has its own opener: one that starts with focus on the page body has none (the layer stays mounted across opens,
+  // so the last open's opener would otherwise linger). A sheet that replaces an open one, or reopens a closing one, keeps
+  // the opener: the focus is then the layer's own.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const at = document.activeElement;
+    if (content.current?.contains(at)) return;
+    opener.current = at instanceof HTMLElement && at !== document.body ? at : null;
+  }, [open]);
   const last = useRef(spec);
   if (spec) last.current = spec;
   const shown = last.current;
@@ -150,14 +161,19 @@ function SheetLayer({
           e.preventDefault();
           const el = e.currentTarget as HTMLElement;
           const at = document.activeElement;
-          // Each open has its own opener: one that starts with focus on the page body has none (the layer stays
-          // mounted across opens, so the last open's opener would otherwise linger).
-          opener.current = null;
+          // A menu that opens the sheet only after it has closed has given the focus back to its button by now.
           if (at instanceof HTMLElement && at !== document.body && !el.contains(at))
             opener.current = at;
           if (!el.contains(at)) el.focus({ preventScroll: true });
         }}
-        returnFocus={() => returnFocus?.() ?? (opener.current?.isConnected ? opener.current : null)}
+        returnFocus={() => {
+          const own = returnFocus?.();
+          if (own) return own;
+          // What took the focus while the sheet was leaving keeps it: a new agent's composer.
+          const at = document.activeElement;
+          if (at && at !== document.body && !content.current?.contains(at)) return null;
+          return opener.current?.isConnected ? opener.current : null;
+        }}
         data-instant={"instant" in shown && shown.instant ? "" : undefined}
       >
         <SheetHeader>

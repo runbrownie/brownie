@@ -28,7 +28,7 @@ Your Chief of Staff can do anything you can do in your team, except manage users
 
 - create and configure agents, [profiles](../profiles/), [kits](../kits/) and skill sources;
 - assign [tasks](../tasks/), set up [schedules](../schedules/) and change settings;
-- create [projects](../projects/) and assign agents to them. It can open every project's folder;
+- create [projects](../projects/) and assign agents to them, also [as it creates an agent](../projects/#in-the-api-and-tools). It can open every project's folder;
 - message agents and hand them work.
 
 It asks you before risky or irreversible steps, such as running an agent directly on the machine, granting secrets, deleting things or changing settings. That is how it is instructed to work, not an enforced approval step.

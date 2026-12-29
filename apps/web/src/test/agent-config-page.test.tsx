@@ -89,7 +89,7 @@ beforeEach(() => {
     return json({
       agent: detail(agent).agent,
       files,
-      saved: { identity: false, files: true },
+      saved: { projects: false, identity: false, files: true },
       restart: { self: false, reports: 0 },
     });
   };

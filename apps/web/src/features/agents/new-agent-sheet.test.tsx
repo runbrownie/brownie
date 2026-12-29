@@ -1,5 +1,6 @@
+import type { Project } from "@brownie/shared";
 import type { QueryClient } from "@tanstack/react-query";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { notify } from "@/components/ui/toaster";
@@ -11,7 +12,13 @@ import {
   harnessesQueryOptions,
   teamSettingsQueryOptions,
 } from "@/features/settings/api";
-import { clearDraft, clearInlineDrafts, hasDraft, resetDrafts } from "@/features/sheets/drafts";
+import {
+  clearDraft,
+  clearInlineDrafts,
+  hasDraft,
+  resetDrafts,
+  useSheetDraft,
+} from "@/features/sheets/drafts";
 import { closeSheet, getSheetState, openSheet } from "@/features/sheets/sheet-store";
 import { hostGroup, library, skill, source, sourceGroup } from "@/features/skills/fixtures";
 import {
@@ -38,6 +45,7 @@ import {
   runnersBody,
   sshHostRunner,
 } from "@/test/session-fixtures";
+import { blankDraft } from "./agent-form-state";
 import { arrivalsSettled } from "./new-agent-sheet";
 
 vi.mock("@/lib/auth-client", () => ({ authClient: { getSession: vi.fn() } }));
@@ -121,7 +129,7 @@ async function open(world: World = {}, spec: Spec = {}) {
   return { ...utils, api, dialog };
 }
 const createdRoutes = (h = "dev") => ({
-  "POST /api/agents": () => json({ agent: agentSummary({ handle: h }) }, 201),
+  "POST /api/agents": () => json({ agent: agentSummary({ handle: h }), notAdded: [] }, 201),
   [`GET /api/agents/${refFor(h)}/events?`]: () =>
     json({ events: [], hasMore: { before: false, after: false } }),
 });
@@ -693,7 +701,7 @@ test("success closes the sheet, opens the new agent's chat and focuses its compo
         json({ agents: made ? [...agents, dev] : agents, running: { count: 0 } }),
       "POST /api/agents": () => {
         made = true;
-        return json({ agent: dev }, 201);
+        return json({ agent: dev, notAdded: [] }, 201);
       },
       [`GET /api/agents/${dev.ref}`]: () => json({ agent: dev, queue: [], lastSeq: 0 }),
       [`GET /api/agents/${dev.ref}/events?`]: () =>
@@ -725,7 +733,7 @@ test("success after the sheet was dismissed toasts Created @dev with Open", asyn
       ...createdRoutes(),
       "POST /api/agents": async () => {
         await gate;
-        return json({ agent: dev }, 201);
+        return json({ agent: dev, notAdded: [] }, 201);
       },
     },
   });
@@ -780,7 +788,7 @@ test("pending: the button reads Creating… and a second Enter sends nothing", a
       ...createdRoutes(),
       "POST /api/agents": async () => {
         await gate;
-        return json({ agent: agentSummary({ handle: "dev" }) }, 201);
+        return json({ agent: agentSummary({ handle: "dev" }), notAdded: [] }, 201);
       },
     },
   });
@@ -1699,4 +1707,322 @@ test("with two credentials and none picked, Create focuses Credential with Pick 
   expect(screen.getByRole("combobox", { name: "Credential" })).toHaveFocus();
   expect(document.getElementById("field-credential-error")).toHaveTextContent("Pick a credential.");
   expect(posts(api)).toHaveLength(0);
+});
+
+// --- Projects ---
+
+const project = (id: string, over: Partial<Project> = {}): Project => ({
+  id,
+  name: id[0]?.toUpperCase() + id.slice(1),
+  folder: id,
+  description: "",
+  agents: [],
+  hostAccess: false,
+  blocked: false,
+  createdBy: null,
+  createdAt: "2026-12-10T10:00:00.000Z",
+  ...over,
+});
+/** The live projects are whatever `list` holds when asked. */
+const projectsRoute = (list: Project[]) => ({
+  "GET /api/projects": () => json({ projects: list, everyone: { blocked: false } }),
+});
+const twoProjects = () => [project("brownie"), project("mindmount")];
+const projectReads = (api: { calls: { method: string; url: string }[] }) =>
+  api.calls.filter((c) => c.method === "GET" && c.url === "/api/projects").length;
+const addProjects = () => screen.getByRole("button", { name: "Add projects" });
+const projectsField = () => screen.getByRole("group", { name: /^Projects/ });
+const pickProjects = async (...names: string[]) => {
+  await userEvent.click(await screen.findByRole("button", { name: "Add projects" }));
+  for (const n of names)
+    await userEvent.click(await screen.findByRole("option", { name: new RegExp(n) }));
+  await userEvent.keyboard("{Escape}");
+};
+const chip = (name: string) => screen.queryByRole("button", { name: `Remove ${name}` });
+
+test("Projects comes after Manager, optional, with nothing picked and no New project row", async () => {
+  await open({ extra: projectsRoute(twoProjects()) });
+  const field = await screen.findByRole("group", { name: "Projects Optional" });
+  expect(managerTrigger().compareDocumentPosition(field)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(field.compareDocumentPosition(more())).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(within(field).queryByRole("list")).toBeNull();
+  await userEvent.click(addProjects());
+  expect(await screen.findByRole("option", { name: /Brownie/ })).toBeInTheDocument();
+  expect(screen.queryByRole("option", { name: /New project/ })).toBeNull();
+});
+
+test("a profile doesn't fill Projects", async () => {
+  await open(
+    {
+      profiles: [profileSummary("lead")],
+      extra: {
+        ...projectsRoute(twoProjects()),
+        "GET /api/profiles/lead": () =>
+          json(profileDetail(profileConfig({ description: "Leads" }))),
+      },
+    },
+    { profile: "lead" },
+  );
+  const field = await screen.findByRole("group", { name: "Projects Optional" });
+  expect(within(field).queryByRole("list")).toBeNull();
+});
+
+test("with no project picked the body has no projects, and nothing is refetched", async () => {
+  const { api } = await open({ extra: { ...createdRoutes(), ...projectsRoute(twoProjects()) } });
+  await screen.findByRole("group", { name: /^Projects/ });
+  await userEvent.type(displayName(), "dev{Enter}");
+  await waitFor(() => expect(posts(api)).toHaveLength(1));
+  expect(posts(api)[0]?.body).not.toHaveProperty("projects");
+  await arrivalsSettled();
+  expect(projectReads(api)).toBe(1);
+});
+
+test("two picked projects are sent, and the projects are refetched after the create", async () => {
+  const { api } = await open({ extra: { ...createdRoutes(), ...projectsRoute(twoProjects()) } });
+  await pickProjects("Brownie", "Mindmount");
+  await userEvent.type(displayName(), "dev{Enter}");
+  await waitFor(() => expect(posts(api)).toHaveLength(1));
+  expect(posts(api)[0]?.body).toMatchObject({ projects: ["brownie", "mindmount"] });
+  await waitFor(() => expect(projectReads(api)).toBe(2));
+  expect(notify).not.toHaveBeenCalled();
+});
+
+test("a picked project that is no longer live isn't shown or sent", async () => {
+  const list = twoProjects();
+  const { api, queryClient } = await open({
+    extra: { ...createdRoutes(), ...projectsRoute(list) },
+  });
+  await pickProjects("Brownie", "Mindmount");
+  list.splice(0, 1);
+  await act(() => queryClient.invalidateQueries({ queryKey: ["projects"] }));
+  await waitFor(() => expect(chip("Brownie")).toBeNull());
+  expect(chip("Mindmount")).toBeInTheDocument();
+  await userEvent.type(displayName(), "dev{Enter}");
+  await waitFor(() => expect(posts(api)).toHaveLength(1));
+  expect(posts(api)[0]?.body).toMatchObject({ projects: ["mindmount"] });
+});
+
+test("the picks are kept with the draft, and a draft from before this field has none", async () => {
+  await open({ extra: projectsRoute(twoProjects()) });
+  await pickProjects("Brownie");
+  act(() => closeSheet());
+  act(() => openSheet({ kind: "new-agent" }));
+  await sheet();
+  await waitFor(() => expect(chip("Brownie")).toBeInTheDocument());
+  act(() => closeSheet());
+
+  const { projects: _, ...old } = { ...blankDraft(), displayName: "Old" };
+  const kept = renderHook(() => useSheetDraft<object>("new-agent", blankDraft));
+  kept.result.current.save(old);
+  kept.unmount();
+  act(() => openSheet({ kind: "new-agent" }));
+  await sheet();
+  expect(await screen.findByDisplayValue("Old")).toBeInTheDocument();
+  expect(within(projectsField()).queryByRole("list")).toBeNull();
+});
+
+/** Opens New agent on a kept draft that has Brownie picked, over `read` as the project list. */
+async function openPicked(read: () => Response | Promise<Response>) {
+  const kept = renderHook(() => useSheetDraft<object>("new-agent", blankDraft));
+  kept.result.current.save({ ...blankDraft(), displayName: "dev", projects: ["brownie"] });
+  kept.unmount();
+  return open({ extra: { ...createdRoutes(), "GET /api/projects": read } });
+}
+const stillChecking = "Still checking the projects. Try again in a moment.";
+
+test("Create with picks waits for a project list that is still loading", async () => {
+  const { api, dialog } = await openPicked(() => new Promise<Response>(() => {}));
+  await userEvent.click(create());
+  expect(await within(dialog).findByText(stillChecking)).toBeInTheDocument();
+  expect(posts(api)).toHaveLength(0);
+  expect(projectReads(api)).toBe(1);
+});
+
+test("Create with picks reads a failed project list again, and then goes through", async () => {
+  let fail = true;
+  const { api, dialog } = await openPicked(() =>
+    fail
+      ? json({ error: { code: "internal", message: "boom" } }, 500)
+      : json({ projects: twoProjects(), everyone: { blocked: false } }),
+  );
+  await within(dialog).findByText("Couldn't load the list.");
+  fail = false;
+  await userEvent.click(create());
+  expect(await within(dialog).findByText(stillChecking)).toBeInTheDocument();
+  expect(posts(api)).toHaveLength(0);
+  await waitFor(() => expect(chip("Brownie")).toBeInTheDocument());
+  expect(projectReads(api)).toBe(2);
+  await userEvent.click(create());
+  await waitFor(() => expect(posts(api)).toHaveLength(1));
+  expect(posts(api)[0]?.body).toMatchObject({ projects: ["brownie"] });
+});
+
+test("the Host note follows the chosen runner, before and after there is a handle", async () => {
+  await open({ extra: projectsRoute(twoProjects()) });
+  const note = (who: string) =>
+    `${who} runs on a Host runner: other agents on that machine can open these projects' files too.`;
+  await pickProjects("Brownie");
+  expect(projectsField()).not.toHaveTextContent("Host runner");
+  await pickRunner(hostRunner.label);
+  expect(projectsField()).toHaveTextContent(note("This agent"));
+  await userEvent.type(displayName(), "dev");
+  expect(projectsField()).toHaveTextContent(note("@dev"));
+  await pickRunner(dockerRunner.label);
+  expect(projectsField()).not.toHaveTextContent("Host runner");
+});
+
+const refuseProjects =
+  (error: object, status = 422) =>
+  () =>
+    json({ error }, status);
+
+test("an error on projects lands on the field", async () => {
+  await open({
+    extra: {
+      ...projectsRoute(twoProjects()),
+      "POST /api/agents": refuseProjects({
+        code: "validation_error",
+        message: "bad",
+        fields: { projects: "Too many projects." },
+      }),
+    },
+  });
+  await pickProjects("Brownie");
+  await userEvent.type(displayName(), "dev{Enter}");
+  expect(await within(projectsField()).findByText("Too many projects.")).toBeInTheDocument();
+  expect(projectsField()).toHaveAttribute("aria-invalid", "true");
+});
+
+test("project_not_found says so on the field, refetches the list, and the next Create goes without it", async () => {
+  const list = twoProjects();
+  let refused = false;
+  const { api } = await open({
+    extra: {
+      ...createdRoutes(),
+      ...projectsRoute(list),
+      "POST /api/agents": () => {
+        if (refused) return json({ agent: agentSummary({ handle: "dev" }), notAdded: [] }, 201);
+        refused = true;
+        list.splice(0, 1);
+        return json({ error: { code: "project_not_found", message: "Project not found." } }, 404);
+      },
+    },
+  });
+  await pickProjects("Brownie", "Mindmount");
+  await userEvent.type(displayName(), "dev{Enter}");
+  expect(await within(projectsField()).findByText("Project not found.")).toBeInTheDocument();
+  await waitFor(() => expect(chip("Brownie")).toBeNull());
+  await userEvent.click(create());
+  await waitFor(() => expect(posts(api)).toHaveLength(2));
+  expect(posts(api)[1]?.body).toMatchObject({ projects: ["mindmount"] });
+});
+
+test("project_not_found with no live project left is said under the form", async () => {
+  const list = [project("brownie")];
+  await open({
+    extra: {
+      ...projectsRoute(list),
+      "POST /api/agents": () => {
+        list.splice(0, 1);
+        return json({ error: { code: "project_not_found", message: "Project not found." } }, 404);
+      },
+    },
+  });
+  await pickProjects("Brownie");
+  await userEvent.type(displayName(), "dev{Enter}");
+  expect(await within(await sheet()).findByText("Project not found.")).toBeInTheDocument();
+});
+
+const names = ["Brow\u202enie", "Mindmount", "Radar", "Shop", "Site"];
+const failed = (n: number) => names.slice(0, n).map((name, i) => ({ id: `p${i}`, name }));
+/** An agent that is created but not added to the first `n` projects. */
+const partly = (n: number) => ({
+  ...createdRoutes(),
+  ...projectsRoute(twoProjects()),
+  "POST /api/agents": () =>
+    json({ agent: agentSummary({ handle: "dev" }), notAdded: failed(n) }, 201),
+});
+const toastText = (list: string, them = "them") =>
+  `@dev was created, but couldn't be added to ${list}. Add ${them} in Configure.`;
+
+test.each([
+  [1, "Brow⟨U+202E⟩nie", "it"],
+  [2, "Brow⟨U+202E⟩nie and Mindmount", "them"],
+  [5, "Brow⟨U+202E⟩nie, Mindmount and 3 more", "them"],
+])(
+  "%i projects that couldn't be added: the chat opens and a toast stays",
+  async (n, list, them) => {
+    const { router } = await open({ extra: partly(n) });
+    await pickProjects("Brownie");
+    await userEvent.type(displayName(), "dev{Enter}");
+    await waitFor(() =>
+      expect(router.state.location.pathname).toBe(`/agents/${refFor("dev")}/chat`),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "New agent" })).toBeNull());
+    expect(notify).toHaveBeenCalledExactlyOnceWith({
+      text: toastText(list, them),
+      durationMs: Number.POSITIVE_INFINITY,
+      action: { label: "Configure", run: expect.any(Function) },
+    });
+  },
+);
+
+test("the toast's Configure opens the agent's Configure at Identity", async () => {
+  const { router } = await open({ extra: partly(1) });
+  await pickProjects("Brownie");
+  await userEvent.type(displayName(), "dev{Enter}");
+  await waitFor(() => expect(notify).toHaveBeenCalled());
+  act(() => vi.mocked(notify).mock.calls[0]?.[0].action?.run());
+  await waitFor(() =>
+    expect(router.state.location.pathname).toBe(`/agents/${refFor("dev")}/config`),
+  );
+  expect(router.state.location.search).toEqual({ section: "identity" });
+});
+
+/** A create held until `release`, after the sheet was closed. */
+async function closedBeforeAnswer(n: number) {
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  const routes = partly(n);
+  const utils = await open({
+    extra: {
+      ...routes,
+      "POST /api/agents": async () => {
+        await gate;
+        return routes["POST /api/agents"]();
+      },
+    },
+  });
+  await pickProjects("Brownie");
+  await userEvent.type(displayName(), "dev{Enter}");
+  await waitFor(() => expect(posts(utils.api)).toHaveLength(1));
+  act(() => closeSheet());
+  return { ...utils, release };
+}
+
+test("closed before the answer: that toast comes in place of Created", async () => {
+  const { release, router, queryClient } = await closedBeforeAnswer(2);
+  release();
+  await waitFor(() => expect(notify).toHaveBeenCalled());
+  await arrivalsSettled();
+  expect(notify).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      text: toastText("Brow⟨U+202E⟩nie and Mindmount"),
+      durationMs: Number.POSITIVE_INFINITY,
+    }),
+  );
+  expect(router.state.location.pathname).toBe("/agents");
+  // Nothing shows the list now: its next use reads it again.
+  expect(queryClient.getQueryState(["projects"])?.isInvalidated).toBe(true);
+});
+
+test("signed out before the answer: no toast", async () => {
+  const { release } = await closedBeforeAnswer(2);
+  act(() => resetDrafts());
+  release();
+  await new Promise((r) => setTimeout(r, 50));
+  await arrivalsSettled();
+  expect(notify).not.toHaveBeenCalled();
 });

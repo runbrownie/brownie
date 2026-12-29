@@ -4,6 +4,7 @@ import {
   agentSummarySchema,
   configureAgentBodySchema,
   createAgentBodySchema,
+  createdAgentSchema,
   identityChangesSchema,
   queueItemSchema,
   sendMessagesBodySchema,
@@ -108,6 +109,24 @@ test.each([null, "", "  "])("a create body without a manager (%j) is refused", (
 });
 
 describe("configureAgentBodySchema", () => {
+  const ids = (n: number) => Array.from({ length: n }, (_, i) => `p${i}`);
+  const projects = (add: string[], remove: string[] = []) =>
+    configureAgentBodySchema.safeParse({ projects: { add, remove } }).success;
+
+  it("counts projects as a change when a list has an id", () => {
+    expect(projects(["a"])).toBe(true);
+    expect(projects([], ["a"])).toBe(true);
+    expect(projects([])).toBe(false);
+  });
+
+  it("refuses an id in both lists, more than 100 ids, and a list left out", () => {
+    expect(projects(["a", "b"], ["b"])).toBe(false);
+    expect(projects(ids(100), [])).toBe(true);
+    expect(projects(ids(101))).toBe(false);
+    expect(projects([], ids(101))).toBe(false);
+    expect(configureAgentBodySchema.safeParse({ projects: { add: ["a"] } }).success).toBe(false);
+  });
+
   it("needs at least one non-empty part", () => {
     expect(configureAgentBodySchema.safeParse({}).success).toBe(false);
     expect(configureAgentBodySchema.safeParse({ files: {} }).success).toBe(false);
@@ -125,4 +144,16 @@ test("create body: profile is optional, kits are names", () => {
   expect(createAgentBodySchema.safeParse(base).success).toBe(true);
   expect(createAgentBodySchema.safeParse({ ...base, kits: ["github"] }).success).toBe(true);
   expect(createAgentBodySchema.safeParse({ ...base, kits: ["Bad Name"] }).success).toBe(false);
+});
+
+test("a new agent may name up to 100 projects, and the answer says which it couldn't be added to", () => {
+  const body = { handle: "dev-1", reportsTo: "k7x2m9qd" };
+  const projects = Array.from({ length: 100 }, (_, i) => `p${i}`);
+  expect(createAgentBodySchema.parse({ ...body, projects }).projects).toEqual(projects);
+  expect(createAgentBodySchema.parse(body).projects).toBeUndefined();
+  expect(createAgentBodySchema.safeParse({ ...body, projects: [...projects, "x"] }).success).toBe(
+    false,
+  );
+  expect(createdAgentSchema.shape.notAdded.parse([{ id: "i", name: "Brownie" }])).toHaveLength(1);
+  expect(createdAgentSchema.shape.notAdded.safeParse(undefined).success).toBe(false);
 });
