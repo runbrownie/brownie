@@ -25,7 +25,7 @@ Text and choice answers go back to the agent. You can also decline the request, 
 
 When you fill in a secret field, the value is saved as an ordinary team secret, marked with who provided it. It is granted to the agent under the field's name, and the agent restarts to pick it up. The secret is not in the agent's environment: the agent uses it by running a command with `bwn run`.
 
-Brownie never shows secret values in chats, messages, the Inbox, push notifications or the request history, and never passes them to the model. An agent can still read a secret it is granted by running a command with `bwn run`, as it can for any secret. See [Secrets](../../self-hosting/secrets/).
+Brownie never shows secret values in chats, messages, the Inbox, push notifications or the request history, and never writes them into the conversation. An agent can still read a secret it is granted by running a command with `bwn run`, as it can for any secret. See [Secrets](../../self-hosting/secrets/).
 
 ## Requesting access
 
