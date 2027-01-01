@@ -23,6 +23,7 @@ import { SessionsPage, sessionsSearchSchema, WAKE_TIMEOUT_MS } from "./sessions-
 beforeEach(() => fakeMatchMedia.install(false));
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   resetRestoreStates();
   document.body.style.pointerEvents = "";
   document.body.removeAttribute("data-scroll-locked");
@@ -217,12 +218,16 @@ const wasMain = () =>
   ended("of-cpo-k9d4p", {
     name: null,
     wasMainUntil: "2026-12-14T11:20:00.000Z",
+    endedAt: "2026-12-14T11:20:00.000Z",
     endedHow: "was_main",
     errorKind: "resume",
     firstLine: "Welcome message",
   });
 
 test("Restore on a Was main row reads Restoring… until it is running or ended again; ended again reads Couldn't resume this conversation.", async () => {
+  // Only the clock: the date below is this year's ("14 Dec"), whatever year the suite runs in.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 11, 20, 12, 0));
   const s = server({ live: [], ended: [wasMain()] });
   const target = s.lists.ended[0] as SessionRow;
   const { qc } = setup("/agents/x/sessions?show=ended");

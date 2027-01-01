@@ -36,7 +36,10 @@ vi.mock("@/lib/ws", () => ({
     return { close() {}, status: () => "open", send: () => true };
   },
 }));
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 beforeEach(() => {
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
@@ -1659,27 +1662,14 @@ describe("a form request in the chat", () => {
   });
 
   test("the speaker line shows the date when the request was made on another day", async () => {
-    const created = nineAm(3);
-    const day = new Date(created);
-    formApi(() => form({ createdAt: created }));
+    // Only the clock: three days back is this year's, whatever day the suite runs on.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 11, 10, 12, 0));
+    formApi(() => form({ createdAt: nineAm(3) }));
     renderApp(`/agents/${refFor("dev")}/chat`, alice);
     const card = (await screen.findByText("Release setup")).closest("[data-form-request]");
     const speaker = card?.closest("[data-form-entry]")?.querySelector("[data-speaker-line]");
-    const months = [
-      "Jan",
-      "Feb",
-      "Mar",
-      "Apr",
-      "May",
-      "Jun",
-      "Jul",
-      "Aug",
-      "Sep",
-      "Oct",
-      "Nov",
-      "Dec",
-    ];
-    expect(speaker).toHaveTextContent(`${day.getDate()} ${months[day.getMonth()]}, 09:00`);
+    expect(speaker).toHaveTextContent("7 Dec, 09:00");
   });
 
   test("answering in the Inbox turns the chat card into its answered entry", async () => {

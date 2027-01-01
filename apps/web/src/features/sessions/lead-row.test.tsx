@@ -39,6 +39,9 @@ let briefReply: () => Response | Promise<Response>;
 let briefCalls: number;
 let kindOverride: { firstLine?: string };
 beforeEach(() => {
+  // Only the clock: the dates below are this year's ("10 Dec"), whatever year the suite runs in.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 11, 15, 12, 0));
   kindOverride = {};
   kind = "session";
   handle = "of-cpo";
@@ -85,6 +88,7 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   localStorage.clear();
 });
