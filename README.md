@@ -21,7 +21,7 @@ Runs on Claude Code and Codex, with the subscription you already have. Self-host
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/runbrownie/brownie/assets/readme/hero-dark.png">
-  <img src="https://raw.githubusercontent.com/runbrownie/brownie/assets/readme/hero-light.png" alt="A lead agent's Chat in Brownie: Dana asks for rate limiting on the checkout API, the lead spawns a tech lead and a reviewer, reports the plan and the reviewer's concern, then a developer starts on step 1. The sidebar shows the lead with its spawned developer, reviewer and tech lead." width="100%">
+  <img src="https://raw.githubusercontent.com/runbrownie/brownie/assets/readme/hero-light.png" alt="Dana's chat with a Chief of Staff in Brownie: Dana describes a small online store, the Chief of Staff proposes two agents, Lead and Support triage, and creates them when Dana says go. Later Dana asks how the checkout work is going, and it checks with Lead and answers. The sidebar shows the Chief of Staff, Lead with its spawned developer, reviewer and tech lead, and Support triage." width="100%">
 </picture>
 
 ---
