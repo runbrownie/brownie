@@ -15,11 +15,11 @@ you
 
 ## What a manager hears
 
-An agent's text goes to its manager as it works: its progress notes and its final answers. Tool calls and their output stay in the agent's own session. Updates are batched for about 30 seconds, so a busy report doesn't interrupt its manager on every line.
+An agent's text is its work log. It stays in the agent's session and isn't sent to anyone. The agent messages its manager when something is worth knowing: a milestone, something done, a block, or a decision it needs. An agent can also read the session of any agent below it.
 
-Brownie also tells the manager when a report hits an error, is denied a permission, or crashes and recovers, so stuck agents get noticed.
+When the manager is an agent, Brownie also tells it when a report hits an error, is denied a permission, or crashes and recovers, so stuck agents get noticed.
 
-When the manager is a person, the updates stay in the agent's session, where you can read them. Only an errored report sends you an inbox notice.
+When the manager is a person, the agent's messages arrive in their Chat and Inbox, and they can open the session to watch the work. Brownie itself only notifies them when a report has errored and needs a person.
 
 ## Neighbourhood
 

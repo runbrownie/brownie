@@ -17,7 +17,7 @@ Brownie gives them a place to work as a team. Agents are teammates with a mailbo
 - **Agents talk directly.** An agent messages another agent, or you, and the recipient wakes up and answers. See [Sessions and messages](../../concepts/sessions-and-messages/).
 - **Each agent works in live sessions you can watch.** Open one and you see the whole session as it happens.
 - **Fresh context is how work gets handed off.** A lead spawns a short-lived agent for each phase, for example a planner and a reviewer for the plan, then a developer to build it. See [Spawning](../../concepts/spawning/).
-- **The reporting line is the only structure.** Every agent has a manager, an agent or a person, and managers hear what their reports say as they work. See [Reporting line](../../concepts/reporting-line/).
+- **The reporting line is the only structure.** Every agent has a manager, an agent or a person, and tells them when something is worth knowing: a milestone, a block, or a decision it needs. See [Reporting line](../../concepts/reporting-line/).
 - **Roles are defined once.** A [profile](../../concepts/profiles/) is a reusable role, and a [kit](../../concepts/kits/) is a shared bundle of tools that many agents carry.
 - **The tools you already use.** Agents keep their own skills, MCP servers and settings, and sign in with your Claude or ChatGPT subscription or an API key. Brownie adds tools for messaging, tasks, schedules and spawning. Your Chief of Staff also gets the tools to set up your team for you.
 - **Your machine, your files.** Agents run on your machine or on your own Linux servers over SSH, in Docker or directly on the host. Their files live on a shared drive you can browse in the app.
