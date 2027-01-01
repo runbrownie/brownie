@@ -2,18 +2,20 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
+import type Docker from "dockerode";
 import { THROWAWAY_HOME, THROWAWAY_KEEP_SCRIPT } from "../../../harnesses/throwaway.ts";
 import {
   DOCKER_FAILED_MARKER,
   DOCKER_INSIDE_ANSWER_CHECK,
 } from "../../../runners/isolation/docker/agent-container.ts";
 import { MOUNT_STATUS_FILE, MOUNT_TOKEN_FILE } from "../../../runners/isolation/docker/sidecar.ts";
-import type {
-  AttachedRun,
-  ContainerCreateOptions,
-  ContainerInfo,
-  DockerClient,
-  ExecStream,
+import {
+  type AttachedRun,
+  type ContainerCreateOptions,
+  type ContainerInfo,
+  type DockerClient,
+  dockerodeClient,
+  type ExecStream,
 } from "../client.ts";
 
 export type Call = { op: string; args: unknown[] };
@@ -504,9 +506,39 @@ export class FakeDockerClient implements DockerClient {
   }
   async networkDisconnect(containerId: string, network: string) {
     this.rec("networkDisconnect", containerId, network);
-    const c = [...this.containers.values()].find((x) => x.id === containerId);
-    if (c?.networks) delete c.networks[network];
-    c?.goneNetworks?.delete(network);
+    // Through the real client, so its handling of the daemon's refusals runs in every test that takes one off.
+    await dockerodeClient(this.networkDaemon()).networkDisconnect(containerId, network);
+  }
+  /** The daemon's side of a forced disconnect, with its real answers: one not on the network is a 500. */
+  private networkDaemon(): Docker {
+    return {
+      getNetwork: (network: string) => ({
+        disconnect: async ({ Container: id }: { Container: string }) => {
+          const c = this.byId(id);
+          if (!(network in (c.networks ?? {}))) {
+            const the = c.running && this.networks.has(network) ? "" : "the ";
+            throw Object.assign(
+              new Error(
+                `(HTTP code 500) server error - container ${id} is not connected to ${the}network ${network}`,
+              ),
+              { statusCode: 500 },
+            );
+          }
+          delete c.networks?.[network];
+          c.goneNetworks?.delete(network);
+        },
+      }),
+      getContainer: (id: string) => ({
+        inspect: async () => {
+          const networks = Object.entries(this.byId(id).networks ?? {});
+          return {
+            NetworkSettings: {
+              Networks: Object.fromEntries(networks.map(([n, ip]) => [n, { IPAddress: ip }])),
+            },
+          };
+        },
+      }),
+    } as unknown as Docker;
   }
   async containerNetworks(id: string) {
     this.rec("containerNetworks", id);

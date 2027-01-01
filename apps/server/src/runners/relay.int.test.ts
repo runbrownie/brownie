@@ -62,7 +62,8 @@ const log = {
 const serverId = randomUUID();
 const sid6 = sid6Of(serverId);
 const base = `${PREFIX}-${sid6}`;
-const net = { a: `${base}-net-a`, b: `${base}-net-b` };
+/** `none` is made and removed by the test of a relay with nothing to leave. */
+const net = { a: `${base}-net-a`, b: `${base}-net-b`, none: `${base}-net-none` };
 const box = {
   a: `${base}-agent-a`,
   b: `${base}-agent-b`,
@@ -202,7 +203,7 @@ describe.skipIf(!enabled)("the relay on a real daemon", () => {
       const c = await docker.findContainer(name).catch(() => undefined);
       if (c) await docker.remove(c.id, { force: true }).catch(() => undefined);
     }
-    for (const name of [net.a, net.b, driveNetworkName(sid6, PREFIX)])
+    for (const name of [net.a, net.b, net.none, driveNetworkName(sid6, PREFIX)])
       await docker.networkRemove(name).catch(() => undefined);
     await listener?.close();
     await driveSocket?.close();
@@ -267,6 +268,32 @@ describe.skipIf(!enabled)("the relay on a real daemon", () => {
     expect(drive.code).not.toBe(0);
     expect((await get(`http://${relayOn[net.b]}:7000/api/status`)).code).not.toBe(0);
     expect(await connects(ids.router, agentIp.b, 8080)).toBe(false);
+  }, 60_000);
+
+  test("the relay leaving a network that doesn't exist, one it isn't on, or the same one twice is done", async () => {
+    const leave = (network: string) =>
+      leaveRelay(docker, { sid6, prefix: PREFIX, serverId, network });
+    const name = net.none;
+    const relay = await docker.findContainer(relayName(sid6, PREFIX));
+    const before = Object.keys(await docker.containerNetworks(relay?.id as string)).sort();
+    await expect(leave(name)).resolves.toBeUndefined();
+    await docker.ensureNetwork(name, { iccOff: false });
+    try {
+      await expect(leave(name)).resolves.toBeUndefined();
+      await joinRelay(docker, { ...inputs, network: name });
+      expect(Object.keys(await docker.containerNetworks(relay?.id as string))).toContain(name);
+      await leave(name);
+      await docker.networkRemove(name);
+      await expect(leave(name)).resolves.toBeUndefined();
+      // Only that network: the relay is still on all the others.
+      expect(Object.keys(await docker.containerNetworks(relay?.id as string)).sort()).toEqual(
+        before,
+      );
+    } finally {
+      // The relay may still be on it after a failure, which would keep the network.
+      await docker.networkDisconnect(relay?.id as string, name).catch(() => undefined);
+      await docker.networkRemove(name).catch(() => undefined);
+    }
   }, 60_000);
 
   test("the relay leaves an agent network, which can then be removed, and the other keeps working", async () => {

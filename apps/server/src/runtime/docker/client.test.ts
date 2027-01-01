@@ -47,6 +47,76 @@ test("ensureNetwork leaves an existing network alone and treats a concurrent cre
   );
 });
 
+/** A dockerode stand-in whose forced disconnect is refused with `refusal`, for a container on `networks` (or gone). */
+function disconnectStub(o: {
+  refusal: { statusCode?: number; message: string };
+  networks: string[] | "gone" | "unreadable";
+}) {
+  const stub = {
+    getNetwork: () => ({
+      disconnect: async () => {
+        throw Object.assign(new Error(o.refusal.message), { statusCode: o.refusal.statusCode });
+      },
+    }),
+    getContainer: () => ({
+      inspect: async () => {
+        if (o.networks === "gone")
+          throw Object.assign(new Error("No such container: c1"), { statusCode: 404 });
+        if (o.networks === "unreadable") throw new Error("inspect failed");
+        return {
+          NetworkSettings: {
+            Networks: Object.fromEntries(o.networks.map((n) => [n, { IPAddress: "" }])),
+          },
+        };
+      },
+    }),
+  };
+  return stub as unknown as Docker;
+}
+
+// The refusals of a real daemon (29.x) to a forced disconnect.
+test.each([
+  {
+    of: "a running container that never joined the network",
+    refusal: { statusCode: 500, message: "container c1 is not connected to network n" },
+    networks: ["bridge"],
+  },
+  {
+    of: "a stopped container that isn't on the network, or any container when the network is gone",
+    refusal: { statusCode: 500, message: "container c1 is not connected to the network n" },
+    networks: [],
+  },
+  {
+    of: "a missing container",
+    refusal: { statusCode: 404, message: "endpoint c1 not found" },
+    networks: "gone" as const,
+  },
+  {
+    of: "a container removed meanwhile",
+    refusal: { statusCode: 500, message: "container c1 is not connected to network n" },
+    networks: "gone" as const,
+  },
+])("networkDisconnect of $of is done", async ({ refusal, networks }) => {
+  const docker = dockerodeClient(disconnectStub({ refusal, networks }));
+  await expect(docker.networkDisconnect("c1", "n")).resolves.toBeUndefined();
+});
+
+test.each([
+  {
+    when: "the container is still on the network",
+    refusal: { statusCode: 500, message: "failed to delete endpoint" },
+    networks: ["bridge", "n"],
+  },
+  {
+    when: "the container can't be read after it",
+    refusal: { message: "connect ENOENT /var/run/docker.sock" },
+    networks: "unreadable" as const,
+  },
+])("networkDisconnect throws Docker's error when $when", async ({ refusal, networks }) => {
+  const docker = dockerodeClient(disconnectStub({ refusal, networks }));
+  await expect(docker.networkDisconnect("c1", "n")).rejects.toThrow(refusal.message);
+});
+
 /**
  * A dockerode stand-in for `runToExit`: a container that exits with `code` and prints `out` on its attach stream, whose
  * logs are off (reading them fails, as with the `none` log driver) and whose removal fails with `removeStatus`. What

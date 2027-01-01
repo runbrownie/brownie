@@ -615,6 +615,21 @@ test("remove runs the share cleanup, then deletes the volumes", async () => {
   });
 });
 
+test("a workload already stopped (an agent that moves, or is terminated asleep) is removed with its volumes", async () => {
+  const { iso } = driveIsolation();
+  hosts.acquire(OWNER.ownerId, OWNER.ownerId);
+  await iso.ensure(SPEC, new AbortController().signal);
+  // The stop frees the network, the relay's place on it included; the remove then finds neither.
+  await iso.stop(OWNER, OWNER.ownerId);
+  expect(docker.networks.has(names.network)).toBe(false);
+
+  expect(await iso.remove(OWNER)).toEqual({ container: "removed" });
+
+  expect(docker.containers.has(names.container)).toBe(false);
+  expect(docker.containers.has(names.mount)).toBe(false);
+  expect(docker.volumes.size).toBe(0);
+});
+
 test("the relay joins the workload's network before the agent's container, and leaves it before the network goes", async () => {
   const { iso } = driveIsolation();
   hosts.acquire(OWNER.ownerId, OWNER.ownerId);
