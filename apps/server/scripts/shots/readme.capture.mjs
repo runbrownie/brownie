@@ -1,5 +1,6 @@
 // Capture file for `pnpm shots` (docs/shots.md): the README's screenshots. A small team on a fictional repo, acme-shop:
-// Dana, a persistent lead, and the tech lead, reviewer and developer it spawned. Every value is fake.
+// Dana and their Chief of Staff, the lead and support triage it set up, and the tech lead, reviewer and developer the
+// lead spawned. Every value is fake.
 // Run: pnpm shots apps/server/scripts/shots/readme.capture.mjs --out /tmp/readme-shots
 //
 // Agents are made through the API. History the API can't write (past chat messages, a developer's session) is inserted
@@ -31,6 +32,35 @@ async function message(s, { from, to, body, hhmm, id }) {
   );
 }
 
+/** An "agent created" row in the Chief of Staff's chat with its owner, at `hhmm`. */
+async function created(s, { chief, owner, handle, hhmm, id }) {
+  const action = {
+    verb: "agent_created",
+    subjectKind: "agent",
+    subject: s.refs[handle],
+    handle,
+    effect: null,
+    detail: null,
+    change: null,
+    object: null,
+    target: null,
+    count: null,
+    failed: false,
+    reason: null,
+    turnId: null,
+  };
+  await s.sql(
+    `insert into messages (id, kind, notice, from_id, to_id, body, state, action, created_at, delivered_at)
+     values (${lit(id)}, 'system', 'chat_action', ${lit(chief)}, ${lit(owner)}, '', 'delivered', ${json(action)},
+             ${lit(at(hhmm))}, ${lit(at(hhmm))})`,
+  );
+}
+
+const CHIEF = "dana-chief-of-staff";
+// A spawned agent's handle ends in five random characters, and its display name is its handle.
+const DEVELOPER = "developer-k2m9p";
+const REVIEWER = "reviewer-t4xw8";
+const TECH_LEAD = "tech-lead-b7qn3";
 const DASH = "—";
 const WT = "/workspace/acme-shop-rate-limit";
 
@@ -89,7 +119,7 @@ function developerSession(lead) {
             from: `@${lead}`,
             fromKind: "agent",
             kind: "message",
-            to: ["@developer"],
+            to: [`@${DEVELOPER}`],
             urgent: false,
             body: brief,
             parts: [{ id: "msg-brief", body: brief, createdAt: at("09:53") }],
@@ -273,6 +303,7 @@ function developerSession(lead) {
 
 /** Statuses the shots show; a running process would report them live. */
 const LIVE = {
+  [CHIEF]: { status: "idle", turnOpen: false },
   lead: {
     status: "waiting",
     turnOpen: false,
@@ -288,9 +319,9 @@ const LIVE = {
       crons: 0,
     },
   },
-  "tech-lead": { status: "idle", turnOpen: false },
-  reviewer: { status: "idle", turnOpen: false },
-  developer: { status: "working", turnOpen: true },
+  [TECH_LEAD]: { status: "idle", turnOpen: false },
+  [REVIEWER]: { status: "idle", turnOpen: false },
+  [DEVELOPER]: { status: "working", turnOpen: true },
   "support-triage": { status: "idle", turnOpen: false },
 };
 const patch = (a) => (a && LIVE[a.handle] ? { ...a, ...LIVE[a.handle] } : a);
@@ -333,6 +364,16 @@ export default {
     // A new user is sent to onboarding until it is done or skipped; skip it so every route shows the app.
     await s.api("POST", "/api/onboarding/skip", {});
     await s.credential({ name: "claude-main", harness: "claude", kind: "api_key" });
+    // A Chief of Staff starts on the team's default runner, which must be ready: the host, as no Docker answers here.
+    await s.api("PATCH", "/api/settings/team", { defaultRunner: "this-machine-host" });
+    const { agent: chief } = (
+      await s.api("POST", "/api/me/chief-of-staff", {
+        displayName: "Chief of Staff",
+        credential: "claude-main",
+        acknowledgedRisk: "host",
+      })
+    ).json;
+    s.refs[CHIEF] = chief.ref;
     await s.agent({
       handle: "lead",
       harness: "claude",
@@ -349,9 +390,9 @@ export default {
       description: "Sorts incoming support tickets for acme-shop.",
     });
     for (const [handle, description] of [
-      ["tech-lead", "Writes the plan for checkout rate limiting."],
-      ["reviewer", "Reviews the checkout rate limit plan."],
-      ["developer", "Implements step 1 of the checkout rate limit plan."],
+      [TECH_LEAD, "Writes the plan for checkout rate limiting."],
+      [REVIEWER, "Reviews the checkout rate limit plan."],
+      [DEVELOPER, "Implements step 1 of the checkout rate limit plan."],
     ]) {
       await s.agent({
         reportsTo: s.refs.lead,
@@ -369,10 +410,11 @@ export default {
     // Fixed identity colours (1..12), so every run draws the team the same way (Auto is seeded from the random ref).
     for (const [handle, color] of Object.entries({
       lead: 3,
-      developer: 8,
-      reviewer: 11,
-      "tech-lead": 6,
+      [DEVELOPER]: 8,
+      [REVIEWER]: 11,
+      [TECH_LEAD]: 6,
       "support-triage": 1,
+      [CHIEF]: 10,
     }))
       await s.sql(`update agents set color = ${color} where id = ${lit(await idOf(s, handle))}`);
 
@@ -415,7 +457,49 @@ export default {
     for (const [from, to, hhmm, body] of thread)
       await message(s, { id: `msg-lead-${++i}`, from, to, hhmm, body });
 
-    const dev = await idOf(s, "developer");
+    const chiefId = await idOf(s, CHIEF);
+    // The welcome is written at creation, so it would sit below the story; the shot starts with Dana's first message.
+    await s.sql(`delete from messages where from_id = ${lit(chiefId)}`);
+    const staffing = [
+      [
+        dana,
+        chiefId,
+        "09:24",
+        "I run acme-shop, a small online store. Support tickets pile up, and my code changes never get a proper review. Who should I have on the team?",
+      ],
+      [
+        chiefId,
+        dana,
+        "09:25",
+        "I'd start with two agents:\n\n- **Lead** takes a feature, gets a plan written and reviewed, then hands it to a developer.\n- **Support triage** sorts new tickets and flags the urgent ones.\n\nReply go and I'll create both.",
+      ],
+      [dana, chiefId, "09:27", "Go."],
+      [
+        chiefId,
+        dana,
+        "09:29",
+        "Both are ready. Lead is waiting for its first feature: message it directly, or tell me and I'll pass it on.",
+      ],
+      [dana, chiefId, "09:54", "How is checkout rate limiting going?"],
+      [
+        chiefId,
+        dana,
+        "09:55",
+        "I asked Lead: the plan passed review and a developer is on step 1. Lead will tell you when the pull request is open.",
+      ],
+    ];
+    for (const [from, to, hhmm, body] of staffing)
+      await message(s, { id: `msg-chief-${++i}`, from, to, hhmm, body });
+    for (const handle of ["lead", "support-triage"])
+      await created(s, {
+        chief: chiefId,
+        owner: dana,
+        handle,
+        hhmm: "09:28",
+        id: `msg-created-${handle}`,
+      });
+
+    const dev = await idOf(s, DEVELOPER);
     await s.sql(
       `insert into turns (id, agent_id, started_at, origin_kind) values ('turn-dev-1', ${lit(dev)}, ${lit(at("09:53"))}, 'message')`,
     );
@@ -431,6 +515,13 @@ export default {
   shots: [
     {
       name: "hero",
+      route: (s) => `/agents/${s.refs[CHIEF]}/chat`,
+      waitFor: "main",
+      height: 875,
+      setup: [liveStatus, noDetails],
+    },
+    {
+      name: "lead",
       route: (s) => `/agents/${s.refs.lead}/chat`,
       waitFor: "main",
       height: 830,
@@ -438,7 +529,7 @@ export default {
     },
     {
       name: "session",
-      route: (s) => `/agents/${s.refs.developer}/session`,
+      route: (s) => `/agents/${s.refs[DEVELOPER]}/session`,
       waitFor: "main",
       height: 1100,
       setup: [
