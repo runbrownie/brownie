@@ -113,9 +113,10 @@ The browser container needs Docker on the agent's runner (this machine's Docker,
 2. **Host agents run as the same OS user** and are usually in the `docker` group. They can reach the browser's published port, read the profile folder, or `docker exec` into the browser container and read its token there, so the takeover cut can't be enforced against them. A Docker agent can't do any of that, with Docker inside or not: the token is never on a disk, and Brownie reaches the browser over TLS with a certificate the browser makes at each start and Brownie pins, so nothing that crosses the agent's network gives the token away.
 3. **Anything an agent prepared before a takeover** is not stopped by the cut. For example, a page script it injected, or a local process it detached on a local runtime.
 4. **The browser is detectable as automated by sites that look for agent-browser's `Runtime.enable` trace.** Cloudflare's managed checkbox fails with agent-browser's own click, so the agent asks for a handoff and a person clicks it. CreepJS rates the container 44% "like-headless" because there's no GPU.
-5. **The browser reaches your LAN** like any desktop browser on this computer. A Docker agent's browser is covered by the [hardening](/self-hosting/hardening/) egress rules once you add them; a Host agent's isn't.
-6. **A proxy carries browser traffic only.** The agent's own traffic isn't proxied. The proxy password is a team secret, and like every secret an agent allowed to edit its own secrets mapping could map it ([#299](https://github.com/runbrownie/brownie/issues/299)).
-7. **Memory:** about 580 MB per awake browser. There's no cap.
+5. **Some sites may refuse a sign-in from a cloud server.** Sites see the server's address, unless you set a [proxy](#proxy) for the browser.
+6. **The browser reaches your LAN** like any desktop browser on this computer. A Docker agent's browser is covered by the [hardening](/self-hosting/hardening/) egress rules once you add them; a Host agent's isn't.
+7. **A proxy carries browser traffic only.** The agent's own traffic isn't proxied. The proxy password is a team secret, and like every secret an agent allowed to edit its own secrets mapping could map it ([#299](https://github.com/runbrownie/brownie/issues/299)).
+8. **Memory:** about 580 MB per awake browser. There's no cap.
 
 ## Security
 
