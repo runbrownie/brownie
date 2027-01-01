@@ -36,11 +36,15 @@ const RENAMED = "The folder keeps its first name, so paths agents wrote down sti
 const originalMatchMedia = window.matchMedia;
 
 beforeEach(() => {
+  // Only the clock: the dates below are this year's ("10 Dec"), whatever year the suite runs in.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 11, 15, 12, 0));
   localStorage.clear();
   resetDrafts();
   Element.prototype.scrollIntoView = vi.fn();
 });
 afterEach(async () => {
+  vi.useRealTimers();
   await clearToasts();
   document.documentElement.style.fontSize = "";
   // Radix can leave its modal marks on <body> when a test ends with a drawer open.

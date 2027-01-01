@@ -25,6 +25,7 @@ vi.mock("@/components/ui/toaster", () => ({ notify }));
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   notify.mockReset();
   resetRestartLatch();
   vi.unstubAllGlobals();
@@ -160,6 +161,9 @@ test("Start over shows only on an unresumable main and asks no confirm; its toas
 });
 
 test("a Chief of Staff's Start over says the old conversation is kept, and its notice has no Restore", async () => {
+  // Only the clock: the date below is this year's ("14 Dec"), whatever year the suite runs in.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date(2026, 11, 20, 12, 0));
   mockApi({
     [`POST /api/agents/${refFor("of-cpo")}/start-over`]: () =>
       json({ endedSession: "k7x2m9qd" }, 202),

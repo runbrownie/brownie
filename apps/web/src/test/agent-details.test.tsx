@@ -17,7 +17,7 @@ import {
 } from "@tanstack/react-router";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { runnersQueryOptions } from "@/features/runners/api";
 import { AgentDetails } from "@/features/session/agent-details";
@@ -38,9 +38,17 @@ import {
   wholeText,
 } from "@/test/session-fixtures";
 
-afterEach(() => vi.unstubAllGlobals());
+const NOW = new Date(2026, 11, 15, 12, 0);
+beforeEach(() => {
+  // Only the clock: the dates below are this year's ("10 Dec"), whatever year the suite runs in.
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
-const NOW = new Date();
 const minutesAgo = (n: number) => new Date(NOW.getTime() - n * 60_000).toISOString();
 
 const totals = {
