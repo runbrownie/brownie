@@ -527,7 +527,6 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
       try {
         await docker.getNetwork(network).disconnect({ Container: containerId, Force: true });
       } catch (err) {
-        if (statusOf(err) === 404) return; // no such network or container
         // Forced, Docker answers a container that isn't on the network, or a missing network, with a 500 like any real
         // failure's: whether there was nothing to leave is read from the container, not from the message.
         if (await mayBeOn(containerId, network)) throw err;

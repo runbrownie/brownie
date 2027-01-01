@@ -62,7 +62,8 @@ const log = {
 const serverId = randomUUID();
 const sid6 = sid6Of(serverId);
 const base = `${PREFIX}-${sid6}`;
-const net = { a: `${base}-net-a`, b: `${base}-net-b` };
+/** `none` is made and removed by the test of a relay with nothing to leave. */
+const net = { a: `${base}-net-a`, b: `${base}-net-b`, none: `${base}-net-none` };
 const box = {
   a: `${base}-agent-a`,
   b: `${base}-agent-b`,
@@ -202,7 +203,7 @@ describe.skipIf(!enabled)("the relay on a real daemon", () => {
       const c = await docker.findContainer(name).catch(() => undefined);
       if (c) await docker.remove(c.id, { force: true }).catch(() => undefined);
     }
-    for (const name of [net.a, net.b, driveNetworkName(sid6, PREFIX)])
+    for (const name of [net.a, net.b, net.none, driveNetworkName(sid6, PREFIX)])
       await docker.networkRemove(name).catch(() => undefined);
     await listener?.close();
     await driveSocket?.close();
@@ -272,7 +273,7 @@ describe.skipIf(!enabled)("the relay on a real daemon", () => {
   test("the relay leaving a network that doesn't exist, one it isn't on, or the same one twice is done", async () => {
     const leave = (network: string) =>
       leaveRelay(docker, { sid6, prefix: PREFIX, serverId, network });
-    const name = `${base}-net-none`;
+    const name = net.none;
     const relay = await docker.findContainer(relayName(sid6, PREFIX));
     const before = Object.keys(await docker.containerNetworks(relay?.id as string)).sort();
     await expect(leave(name)).resolves.toBeUndefined();

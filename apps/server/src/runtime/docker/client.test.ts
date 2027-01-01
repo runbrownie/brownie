@@ -87,11 +87,6 @@ test.each([
     networks: [],
   },
   {
-    of: "a missing network",
-    refusal: { statusCode: 404, message: "network n not found" },
-    networks: ["bridge"],
-  },
-  {
     of: "a missing container",
     refusal: { statusCode: 404, message: "endpoint c1 not found" },
     networks: "gone" as const,
