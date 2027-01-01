@@ -20,6 +20,8 @@ import type { AgentRecord } from "../principals/principal-store.ts";
 import { principalById } from "../principals/principal-store.ts";
 import { SYSTEM } from "../principals/viewer.ts";
 import { ContainerManager } from "../runners/isolation/docker/agent-container.ts";
+import { workloadNames } from "../runners/isolation/docker/container-spec.ts";
+import { LABEL_RELAY_SERVER, relayName } from "../runners/isolation/docker/relay.ts";
 import { memoryWorkloadSubnets } from "../runners/testing/memory-subnets.ts";
 import { thisMachineRealRunners } from "../runners/testing/this-machine.ts";
 import { HARNESS_WRAPPER, harnessPidFile } from "../runtime/docker/exec-transport.ts";
@@ -394,6 +396,49 @@ test("an agent.yaml hand-edited from Docker to local: its next start removes the
 
   expect(w.docker.containers.size).toBe(0);
   expect(execs(w)).toHaveLength(execsBefore);
+});
+
+/** The Docker runner's relay, as another agent's start left it: running, on that agent's network. */
+function runningRelay(w: World) {
+  const name = relayName("abc123");
+  w.docker.containers.set(name, {
+    id: "c-relay",
+    name,
+    running: true,
+    labels: { [LABEL_RELAY_SERVER]: TEST_SERVER_ID },
+    opts: {},
+    networks: { "another-agents-network": "10.213.0.2" },
+  });
+}
+
+test("a local agent that never ran in Docker starts beside a Docker runner whose relay is up", async () => {
+  const w = await setup("reply", undefined, { BROWNIE_ALLOW_HOST_RUNNERS: "true" });
+  runningRelay(w);
+  await handEditRunner(w, "this-machine-host");
+  await w.runtimes.refresh(w.agent.id);
+
+  await idleAgent(w);
+
+  expect((await events(w)).filter((e) => e.type === "turn_end")).not.toEqual([]);
+  expect(execs(w)).toEqual([]);
+});
+
+test("terminating a hibernated agent removes its container and volumes", async () => {
+  const w = await setup();
+  runningRelay(w);
+  await idleAgent(w);
+  expect(await w.rt.hibernate("warm_window")).toBe(true);
+  await until(() => expect(w.rt.live().status).toBe("hibernated"));
+  await w.rt.settled();
+  const { home } = workloadNames({ sid6: "abc123", ref: w.ref });
+  await w.docker.volumeCreate(home, {});
+
+  w.rt.markTerminated({ committed: true });
+  await w.rt.terminateStop("@or");
+
+  expect((await events(w)).at(-1)).toEqual({ type: "cleanup", container: "removed" });
+  expect(container(w)).toBeUndefined();
+  expect(w.docker.volumes.has(home)).toBe(false);
 });
 
 test("a local start with Docker unreachable still starts: nothing can run in a daemon that is down", async () => {

@@ -235,6 +235,16 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
     }
   };
 
+  /** Whether the container is on the network, as far as Docker can tell: true when it can't be read, false when gone. */
+  const mayBeOn = async (containerId: string, network: string): Promise<boolean> => {
+    try {
+      const info = await docker.getContainer(containerId).inspect();
+      return network in (info.NetworkSettings?.Networks ?? {});
+    } catch (err) {
+      return statusOf(err) !== 404;
+    }
+  };
+
   return {
     async imageId(ref) {
       try {
@@ -517,8 +527,10 @@ export function dockerodeClient(docker: Docker = new Docker()): DockerClient {
       try {
         await docker.getNetwork(network).disconnect({ Container: containerId, Force: true });
       } catch (err) {
-        // 404: no such network or container; 403: the container isn't on the network.
-        if (statusOf(err) !== 404 && statusOf(err) !== 403) throw err;
+        if (statusOf(err) === 404) return; // no such network or container
+        // Forced, Docker answers a container that isn't on the network, or a missing network, with a 500 like any real
+        // failure's: whether there was nothing to leave is read from the container, not from the message.
+        if (await mayBeOn(containerId, network)) throw err;
       }
     },
 
