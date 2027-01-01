@@ -43,7 +43,7 @@ When it needs a secret, such as an API token, it never types the value. It asks 
 - **It is yours.** Only you can see it and message it. Other people and agents don't see it in the org, in mentions or in pickers.
 - **Agents answer it, but can't start a conversation with it.** An agent can reply when your Chief of Staff messages it. Elsewhere it appears as "your name's Chief of Staff", without a link.
 - **It manages no one.** Its manager is always you, and it doesn't spawn agents.
-- **It is pinned** above Inbox in your sidebar, with the same Chat, Session and Configure tabs as any other agent. You can change its name, model, effort, credential and kits. It can't be archived.
+- **It is always first** under **Agents** in your sidebar, marked with a star, with the same Chat, Session and Configure views as any other agent. You can change its name, model, effort, credential and kits. It can't be archived.
 
 The agents it builds are shared with everyone on your team, like any other agents. Only the Chief of Staff itself is private.
 
